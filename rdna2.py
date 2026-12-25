@@ -302,18 +302,24 @@ class BF16Linear(torch.nn.Linear):
         )
 
 
-def _init_dispatch_attrs(module, *, policy="auto", kernel="control", adapter=None, backward_impl="direct"):
+def _init_dispatch_attrs(module, *, policy="auto", kernel="control", adapter=None,
+                         backward_impl="direct", tail_mode="fallback"):
     if policy not in ("stock", "strict", "auto"):
         raise ValueError("policy must be 'stock', 'strict', or 'auto'")
     if kernel not in BF16_KERNELS:
         raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
     if backward_impl not in ("copy", "direct"):
         raise ValueError("backward_impl must be 'copy' or 'direct'")
+    if tail_mode not in ("fallback", "pad"):
+        raise ValueError("tail_mode must be 'fallback' or 'pad'")
     module.policy = policy
     module.kernel = kernel
     module.adapter = adapter
     module.backward_impl = backward_impl
+    module.tail_mode = tail_mode
     module.adapter_calls = 0
+    module.padded_calls = 0
+    module.padded_rows = 0
     module.stock_calls = 0
     module.intentional_stock_calls = 0
     module.fallback_counts = Counter()
@@ -325,17 +331,22 @@ class DispatchLinear(torch.nn.Linear):
     Keeps standard nn.Linear parameters (weight, bias) so checkpoints stay
     strictly compatible with torch.nn.Linear. Never catches HIP runtime errors;
     fallback applies only to pre-checked unsupported inputs in 'auto' mode.
+    When tail_mode='pad', inputs whose only incompatibility is M % 64 != 0 are
+    zero-padded along flattened M to the next multiple of 64 and sliced back.
     """
 
     def __init__(self, *args, policy="auto", kernel="control", adapter=None,
-                 backward_impl="direct", **kwargs):
+                 backward_impl="direct", tail_mode="fallback", **kwargs):
         super().__init__(*args, **kwargs)
         _init_dispatch_attrs(
-            self, policy=policy, kernel=kernel, adapter=adapter, backward_impl=backward_impl
+            self, policy=policy, kernel=kernel, adapter=adapter,
+            backward_impl=backward_impl, tail_mode=tail_mode,
         )
 
     def reset_stats(self):
         self.adapter_calls = 0
+        self.padded_calls = 0
+        self.padded_rows = 0
         self.stock_calls = 0
         self.intentional_stock_calls = 0
         self.fallback_counts.clear()
@@ -343,6 +354,14 @@ class DispatchLinear(torch.nn.Linear):
     def unsupported_reason(self, x):
         return _training_unsupported_reason(
             x, self.weight, self.bias, torch.bfloat16, allow_nd=True
+        )
+
+    def _call_adapter(self, x):
+        if self.adapter is not None:
+            return self.adapter(x, self.weight, self.bias, backward_impl=self.backward_impl)
+        return bf16_linear(
+            x, self.weight, self.bias,
+            backward_impl=self.backward_impl, kernel=self.kernel,
         )
 
     def forward(self, input):
@@ -354,6 +373,27 @@ class DispatchLinear(torch.nn.Linear):
                 self.intentional_stock_calls += 1
             return out
         reason = self.unsupported_reason(input)
+        if reason == "unaligned_tile_dim" and self.tail_mode == "pad":
+            pad_reason = _training_unsupported_reason(
+                input, self.weight, self.bias, torch.bfloat16,
+                allow_nd=True, allow_unaligned_m=True,
+            )
+            if pad_reason is None:
+                lead_shape = input.shape[:-1]
+                m_flat = math.prod(lead_shape)
+                k = input.shape[-1]
+                m_pad = ((m_flat + 63) // 64) * 64
+                pad_rows = m_pad - m_flat
+                x2 = input.reshape(m_flat, k)
+                x_pad = F.pad(x2, (0, 0, 0, pad_rows))
+                y_pad = self._call_adapter(x_pad)
+                out = y_pad[:m_flat].reshape(*lead_shape, self.weight.shape[0])
+                if not compiling:
+                    self.adapter_calls += 1
+                    self.padded_calls += 1
+                    self.padded_rows += int(pad_rows)
+                return out
+            reason = pad_reason
         if reason is not None:
             if self.policy == "strict":
                 raise ValueError(f"DispatchLinear strict rejection: {reason}")
@@ -362,13 +402,7 @@ class DispatchLinear(torch.nn.Linear):
                 self.fallback_counts[reason] += 1
                 self.stock_calls += 1
             return out
-        if self.adapter is not None:
-            out = self.adapter(input, self.weight, self.bias, backward_impl=self.backward_impl)
-        else:
-            out = bf16_linear(
-                input, self.weight, self.bias,
-                backward_impl=self.backward_impl, kernel=self.kernel,
-            )
+        out = self._call_adapter(input)
         if not compiling:
             self.adapter_calls += 1
         return out
@@ -404,7 +438,8 @@ def _is_plain_linear(mod):
     return True
 
 
-def replace_linear(model, *, kernel="reg8x8", policy="auto", backward_impl="direct", skip_names=()):
+def replace_linear(model, *, kernel="reg8x8", policy="auto", backward_impl="direct",
+                   tail_mode="fallback", skip_names=()):
     """Promote exact torch.nn.Linear modules in-place to DispatchLinear.
 
     Preserves Parameter object identity (including tied weights and existing
@@ -420,6 +455,8 @@ def replace_linear(model, *, kernel="reg8x8", policy="auto", backward_impl="dire
         raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
     if backward_impl not in ("copy", "direct"):
         raise ValueError("backward_impl must be 'copy' or 'direct'")
+    if tail_mode not in ("fallback", "pad"):
+        raise ValueError("tail_mode must be 'fallback' or 'pad'")
     skip_set = set(skip_names)
     entries = _collect_module_paths(model)
     for mod, paths in entries.values():
@@ -429,7 +466,8 @@ def replace_linear(model, *, kernel="reg8x8", policy="auto", backward_impl="dire
             continue
         mod.__class__ = DispatchLinear
         _init_dispatch_attrs(
-            mod, policy=policy, kernel=kernel, adapter=None, backward_impl=backward_impl
+            mod, policy=policy, kernel=kernel, adapter=None,
+            backward_impl=backward_impl, tail_mode=tail_mode,
         )
     return model
 
@@ -438,6 +476,8 @@ def dispatch_summary(model):
     """Aggregate JSON-serializable dispatch and fallback statistics across a model."""
     entries = _collect_module_paths(model)
     total_adapter = 0
+    total_padded = 0
+    total_padded_rows = 0
     total_stock = 0
     total_intentional = 0
     total_fallbacks = Counter()
@@ -449,6 +489,8 @@ def dispatch_summary(model):
         primary_name = paths[0] or "<root>"
         fb = dict(mod.fallback_counts)
         total_adapter += mod.adapter_calls
+        total_padded += mod.padded_calls
+        total_padded_rows += mod.padded_rows
         total_stock += mod.stock_calls
         total_intentional += mod.intentional_stock_calls
         total_fallbacks.update(fb)
@@ -457,7 +499,10 @@ def dispatch_summary(model):
         info = {
             "kernel": mod.kernel,
             "policy": mod.policy,
+            "tail_mode": mod.tail_mode,
             "adapter_calls": mod.adapter_calls,
+            "padded_calls": mod.padded_calls,
+            "padded_rows": mod.padded_rows,
             "stock_calls": mod.stock_calls,
             "intentional_stock_calls": mod.intentional_stock_calls,
             "fallback_counts": fb,
@@ -467,6 +512,8 @@ def dispatch_summary(model):
         by_module[primary_name] = info
     return {
         "adapter_calls": total_adapter,
+        "padded_calls": total_padded,
+        "padded_rows": total_padded_rows,
         "stock_calls": total_stock,
         "intentional_stock_calls": total_intentional,
         "fallback_calls": sum(total_fallbacks.values()),

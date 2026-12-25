@@ -372,3 +372,50 @@ class BF16TrainingTests(unittest.TestCase):
         replace_linear(bare, kernel="control")
         self.assertIsInstance(bare, DispatchLinear)
         self.assertIs(bare.weight, bare_w)
+
+    def test_tail_mode_pad_2d_3d_bias_and_fallback(self):
+        rng = torch.Generator().manual_seed(1769)
+        for shape in ((70, 64), (2, 35, 64)):
+            for use_bias in (False, True):
+                with self.subTest(shape=shape, bias=use_bias):
+                    stock = torch.nn.Linear(64, 128, bias=use_bias, device="cuda")
+                    padded = DispatchLinear(
+                        64, 128, bias=use_bias, policy="auto", kernel="control",
+                        tail_mode="pad", device="cuda",
+                    )
+                    padded.load_state_dict(stock.state_dict(), strict=True)
+                    x_s = torch.randn(shape, generator=rng).cuda().requires_grad_()
+                    x_p = x_s.detach().clone().requires_grad_()
+                    dy = torch.randn((*shape[:-1], 128), generator=rng).bfloat16().cuda()
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        y_s = stock(x_s)
+                        y_p = padded(x_p)
+                    g_s = torch.autograd.grad(y_s, (x_s, *stock.parameters()), dy)
+                    g_p = torch.autograd.grad(y_p, (x_p, *padded.parameters()), dy)
+                    self.assertEqual(y_p.shape, y_s.shape)
+                    self.assertEqual(padded.adapter_calls, 1)
+                    self.assertEqual(padded.padded_calls, 1)
+                    self.assertEqual(padded.padded_rows, 58)  # 70 -> 128
+                    self.assertEqual(padded.stock_calls, 0)
+                    for ref, act in zip((y_s, *g_s), (y_p, *g_p), strict=True):
+                        rel = ((act.float() - ref.float()).norm() / ref.float().norm().clamp_min(1e-12)).item()
+                        self.assertLess(rel, 0.01)
+
+        # Aligned M does zero padding even when tail_mode="pad"
+        aligned = DispatchLinear(64, 128, bias=False, policy="auto", tail_mode="pad", device="cuda")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            aligned(torch.randn((64, 64), device="cuda"))
+        self.assertEqual(aligned.adapter_calls, 1)
+        self.assertEqual(aligned.padded_calls, 0)
+        self.assertEqual(aligned.padded_rows, 0)
+
+        # Unaligned N still falls back to stock cleanly
+        bad_n = DispatchLinear(64, 100, bias=False, policy="auto", tail_mode="pad", device="cuda")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            bad_n(torch.randn((70, 64), device="cuda"))
+        self.assertEqual(bad_n.adapter_calls, 0)
+        self.assertEqual(bad_n.padded_calls, 0)
+        self.assertEqual(bad_n.fallback_counts["unaligned_tile_dim"], 1)
+
+        with self.assertRaises(ValueError):
+            DispatchLinear(64, 128, tail_mode="invalid")

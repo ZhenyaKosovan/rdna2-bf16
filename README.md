@@ -27,19 +27,20 @@ No global PyTorch dispatch patches are applied. All modules keep standard `nn.Li
 
 ```python
 import torch
-from rdna2 import BF16Linear, DispatchLinear, bf16_linear
+from rdna2 import BF16Linear, DispatchLinear, bf16_linear, dispatch_summary, replace_linear
 
 # Configure kernel and dispatch policy in one place:
 BF16_KERNEL = "reg8x8"   # "control" (4x4 default) or "reg8x8" (validated opt-in)
 BF16_POLICY = "auto"     # "auto" (HIP + stock fallback), "strict" (raise), or "stock"
 
-# Model-level integration with explicit fallback counting:
+# Convert any existing PyTorch model in-place (preserves tied weights, hooks & optimizer refs):
+# replace_linear(model, kernel=BF16_KERNEL, policy=BF16_POLICY, tail_mode="pad", skip_names=("lm_head",))
+# print(dispatch_summary(model))
+
+# Or construct individual layers (supports 2D [M, K] and N-D [B, T, K] inputs + torch.compile):
 layer = DispatchLinear(1024, 2048, bias=False, policy=BF16_POLICY, kernel=BF16_KERNEL, device="cuda")
 
-# Strict drop-in nn.Linear replacement (raises ValueError on unsupported shapes):
-strict_layer = BF16Linear(1024, 2048, kernel=BF16_KERNEL, device="cuda")
-
-x = torch.randn(1024, 1024, device="cuda")
+x = torch.randn(4, 256, 1024, device="cuda")  # 3D [B, T, K] with M_flat = 1024
 with torch.autocast("cuda", dtype=torch.bfloat16):
     y = layer(x)
 
@@ -52,10 +53,12 @@ with torch.autocast("cuda", dtype=torch.bfloat16):
 - Set `BF16_POLICY = "stock"` to revert completely to stock PyTorch BF16.
 Neither requires recompilation, checkpoint conversion, or optimizer changes.
 
-## Supported Shapes & Fallback Contract
+## Supported Shapes, Padding & Fallback Contract
 
-- **Supported training shapes:** 2D contiguous/strided tensors on the current RX 6700S ROCm device with positive `M`, `N`, `K` all divisible by 64, 16-byte aligned buffers, BF16 inputs (or FP32 under `torch.autocast("cuda", dtype=torch.bfloat16)`), and first-order gradients.
-- **Fallback (`DispatchLinear`, `policy="auto"`):** pre-checks every requirement before dispatch and routes unsupported inputs (e.g., `M % 64 != 0`, rank-3 tensors, misaligned buffers, or FP16 autocast) to `torch.nn.functional.linear`, counting every fallback by reason in `layer.fallback_counts`. Actual HIP runtime errors are **never** swallowed or silently retried.
+- **Supported training shapes:** Strided tensors `X[..., K]` (`ndim >= 2`) on the current RX 6700S ROCm device with positive flattened `M = prod(X.shape[:-1])`, `N`, `K` divisible by 64, 16-byte aligned buffers, BF16 inputs (or FP32 under `torch.autocast("cuda", dtype=torch.bfloat16)`), and first-order gradients.
+- **Irregular `M` (`tail_mode="pad"`):** Opt-in zero-padding along flattened `M` to the next multiple of 64 (default `tail_mode="fallback"` keeps full stock fallback for `M % 64 != 0`). Measured 2.86–6.60× faster than stock across `M = 65..1023` with ≤0.0033% `dW` relative L2 error.
+- **Fallback (`DispatchLinear`, `policy="auto"`):** pre-checks every requirement before dispatch and routes unsupported inputs (e.g., `N % 64 != 0`, 1D tensors, misaligned buffers, or FP16 autocast) to `torch.nn.functional.linear`, counting every fallback by reason in `dispatch_summary(model)`. Actual HIP runtime errors are **never** swallowed or silently retried.
+- **`torch.compile`:** `bf16_linear`, `BF16Linear`, and `DispatchLinear` use process-wide `torch.library.custom_op` definitions (`rdna2_ops.py`) and support `torch.compile(..., fullgraph=True)` on both `aot_eager` and `inductor` backends. Eager-mode counters are skipped during compilation to avoid counter-driven recompilation; run an eager pass with `dispatch_summary(model)` to verify coverage before compiling.
 
 ## CLI Workflows
 

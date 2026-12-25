@@ -139,6 +139,21 @@ class BF16CompileAndOpsTests(unittest.TestCase):
         self.assertEqual(y_bad.shape, (60, 128))
         self.assertEqual(loaded, [])
 
+        # Opt-in tail_mode="pad" compiles fullgraph=True on irregular M=70 and invokes linear_reg8x8.so
+        pad_layer = DispatchLinear(
+            64, 128, bias=True, policy="auto", kernel="reg8x8", tail_mode="pad", device="cuda"
+        )
+        compiled_pad = torch.compile(pad_layer, backend="aot_eager", fullgraph=True)
+        loaded.clear()
+        with patch.object(rdna2, "_load", side_effect=spy):
+            x_pad = torch.randn((2, 35, 64), device="cuda", requires_grad=True)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                y_pad = compiled_pad(x_pad)
+                y_pad.float().square().mean().backward()
+        self.assertEqual(y_pad.shape, (2, 35, 128))
+        self.assertIn(("bf16_train_forward", "linear_reg8x8.so"), loaded)
+        self.assertIn(("bf16_backward", "linear_reg8x8.so"), loaded)
+
     def test_isolated_candidate_binding_does_not_clobber_control(self):
         # Loading an isolated candidate copy of rdna2.py must register its own distinct
         # binding_id in canonical rdna2_ops without overwriting root control/reg8x8.
