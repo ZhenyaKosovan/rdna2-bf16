@@ -76,10 +76,19 @@ def preflight(models, batch):
     return errors
 
 
-def measure(operations, *, backward=False):
+def measure(operations, *, backward=False, recorder=None, reverse_start=False):
+    """Time interleaved rounds of STEPS updates per operation.
+
+    If recorder is provided, appends (round_idx, key, start_ns, end_ns) after
+    synchronization, where [start_ns, end_ns] covers all STEPS updates in that
+    round. If reverse_start is True, warmup and round alternation start with
+    the reversed key order so starting-order bias can be balanced across runs.
+    """
     samples = {key: [] for key in operations}
     peaks = {}
-    for key, op in operations.items():
+    warmup_order = list(reversed(operations)) if reverse_start else list(operations)
+    for key in warmup_order:
+        op = operations[key]
         for _ in range(WARMUP):
             op()
         torch.cuda.synchronize()
@@ -92,7 +101,7 @@ def measure(operations, *, backward=False):
             peaks[key] = torch.cuda.max_memory_allocated() - before
     for i in range(ROUNDS):
         order = list(operations)
-        if i % 2:
+        if (i % 2 == 1) != bool(reverse_start):
             order.reverse()
         for key in order:
             op = operations[key]
@@ -100,7 +109,10 @@ def measure(operations, *, backward=False):
             for _ in range(STEPS):
                 op()
             torch.cuda.synchronize()
-            samples[key].append((time.perf_counter_ns() - start) / (STEPS * 1e6))
+            end = time.perf_counter_ns()
+            samples[key].append((end - start) / (STEPS * 1e6))
+            if recorder is not None:
+                recorder.append((i, key, start, end))
     return samples, peaks
 
 

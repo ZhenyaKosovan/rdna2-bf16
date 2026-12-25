@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import shutil
@@ -12,9 +13,71 @@ from pathlib import Path
 from statistics import median
 
 LLVM = Path('/opt/rocm/llvm/bin')
+_ROLES = {('0', '0'): 'forward', ('0', '1'): 'dx', ('1', '1'): 'dw'}
+_META_FIELDS = (
+    'vgpr_count', 'sgpr_count', 'vgpr_spill_count', 'sgpr_spill_count',
+    'group_segment_fixed_size', 'private_segment_fixed_size',
+)
 
 
-def isa(library):
+def parse_isa(notes, text, *, expected_config=None, code_object_sha256=None):
+    """Parse gfx1030 ELF notes and disassembly for BF16 linear_tile symbols."""
+    symbols = dict(re.findall(r'^\w+ <(\w+)>:\n(.*?)(?=^\w+ <|\Z)', text, re.M | re.S))
+    kernels = {}
+    roles_by_config = defaultdict(set)
+    for block in notes.split('  - .args:'):
+        match = re.search(
+            r'\.name:\s+(\w*linear_tileILi(\d+)ELb([01])ELb([01])E\d+hip_bfloat16Li(\d+)ELi(\d+)E\w*)',
+            block,
+        )
+        if not match:
+            continue
+        symbol, rows, a, b, reg_rows, unroll = match.groups()
+        if (a, b) not in _ROLES:
+            raise ValueError(f'unsupported transpose flags ({a}, {b}) in symbol {symbol}')
+        role = _ROLES[a, b]
+        if symbol not in symbols:
+            raise ValueError(f'missing disassembly for symbol {symbol}')
+        meta = {}
+        for field in _META_FIELDS:
+            field_match = re.search(rf'\.{field}:\s+(\d+)', block)
+            if not field_match:
+                raise ValueError(f'missing metadata field .{field} for symbol {symbol}')
+            meta[field] = int(field_match[1])
+        disasm = symbols[symbol]
+        ops = Counter(re.findall(r'^\s*([a-z][a-z0-9_]+)\b', disasm, re.M))
+        data = {
+            'role': role,
+            'rows': int(rows),
+            'reg_rows': int(reg_rows),
+            'unroll': int(unroll),
+            **meta,
+            'disasm_sha256': hashlib.sha256(disasm.encode()).hexdigest(),
+            'static_instructions': {k: v for k, v in ops.items() if k.startswith(
+                ('v_fma', 'v_perm', 'v_lshl', 'v_lshr', 'v_and', 'v_bfe',
+                 'ds_read', 'ds_write', 'global_load', 's_barrier', 'scratch_'))},
+        }
+        key = f'{role}_r{rows}_reg{reg_rows}_u{unroll}'
+        if key in kernels:
+            raise ValueError(f'duplicate BF16 ISA key: {key}')
+        kernels[key] = data
+        roles_by_config[(int(rows), int(reg_rows), int(unroll))].add(role)
+    if expected_config is not None:
+        cfg = tuple(expected_config)
+        missing = {'forward', 'dx', 'dw'} - roles_by_config.get(cfg, set())
+        if missing:
+            raise ValueError(
+                f'missing expected BF16 training roles {sorted(missing)} for config {cfg}'
+            )
+    elif not any({'forward', 'dx', 'dw'} <= roles for roles in roles_by_config.values()):
+        raise ValueError('missing BF16 training symbols in device image')
+    return {
+        'code_object_sha256': code_object_sha256,
+        'kernels': kernels,
+    }
+
+
+def isa(library, *, expected_config=None):
     # llvm-objdump extracts offload bundles next to its input, so use a copy.
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copyfile(library, Path(tmp) / 'linear.so')
@@ -22,26 +85,10 @@ def isa(library):
             return subprocess.check_output([LLVM / tool, *args], cwd=tmp, text=True)
         llvm('llvm-objdump', '--offloading', 'linear.so')
         image, = Path(tmp).glob('linear.so.*gfx1030')
+        code_hash = hashlib.sha256(image.read_bytes()).hexdigest()
         text = llvm('llvm-objdump', '-d', '--mcpu=gfx1030', image)
         notes = llvm('llvm-readelf', '-n', image)
-    symbols = dict(re.findall(r'^\w+ <(\w+)>:\n(.*?)(?=^\w+ <|\Z)', text, re.M | re.S))
-    result = {}
-    for block in notes.split('  - .args:'):
-        match = re.search(r'\.name:\s+(\w*linear_tileILi(\d+)ELb([01])ELb([01])E\d+hip_bfloat16\w*)', block)
-        if not match:
-            continue
-        symbol, rows, a, b = match.groups()
-        role = {('0', '0'): 'forward', ('0', '1'): 'dx', ('1', '1'): 'dw'}[a, b]
-        fields = ('vgpr_count', 'sgpr_count', 'vgpr_spill_count', 'sgpr_spill_count',
-                  'group_segment_fixed_size', 'private_segment_fixed_size')
-        data = {k: int(re.search(rf'\.{k}:\s+(\d+)', block)[1]) for k in fields}
-        ops = Counter(re.findall(r'^\s*([a-z][a-z0-9_]+)\b', symbols[symbol], re.M))
-        data['static_instructions'] = {k: v for k, v in ops.items() if k.startswith(
-            ('v_fma', 'v_perm', 'ds_read', 'global_load', 's_barrier', 'scratch_'))}
-        result[f'{role}_{rows}'] = data
-    if not {'forward_64', 'dx_64', 'dw_64'} <= result.keys():
-        raise ValueError('missing BF16 training symbols in device image')
-    return result
+    return parse_isa(notes, text, expected_config=expected_config, code_object_sha256=code_hash)
 
 
 def group(name, phase):
@@ -109,6 +156,7 @@ def trace_summary(directory):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('trace', type=Path)
+    parser.add_argument('--library', type=Path, default=Path(__file__).with_name('linear.so'))
     args = parser.parse_args()
     print(json.dumps({'precision': 'bf16', 'dispatch': trace_summary(args.trace),
-                      'isa': isa(Path(__file__).with_name('linear.so'))}, indent=2))
+                      'isa': isa(args.library)}, indent=2))
