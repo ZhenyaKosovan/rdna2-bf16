@@ -23,7 +23,7 @@ Requires ROCm (`hipcc`, `/opt/rocm`), PyTorch with HIP, and `uv`. `./autoresearc
 
 ## Python API & One-Line Rollback
 
-No global PyTorch dispatch patches are applied. All modules keep standard `nn.Linear` `weight`/`bias` parameter names (`strict=True` checkpoint compatible with `torch.nn.Linear`).
+No global PyTorch dispatch patches are applied. All modules keep standard `nn.Linear` `weight`/`bias` parameter names (`strict=True` checkpoint compatible with `torch.nn.Linear`). Standalone Python processes must set the same ROCm environment as `./autoresearch.sh` (`HIP_VISIBLE_DEVICES=0 HSA_OVERRIDE_GFX_VERSION=10.3.0`).
 
 ```python
 import torch
@@ -38,6 +38,10 @@ layer = DispatchLinear(1024, 2048, bias=False, policy=BF16_POLICY, kernel=BF16_K
 
 # Strict drop-in nn.Linear replacement (raises ValueError on unsupported shapes):
 strict_layer = BF16Linear(1024, 2048, kernel=BF16_KERNEL, device="cuda")
+
+x = torch.randn(1024, 1024, device="cuda")
+with torch.autocast("cuda", dtype=torch.bfloat16):
+    y = layer(x)
 
 # Functional API:
 # y = bf16_linear(x, weight, bias, kernel="reg8x8")

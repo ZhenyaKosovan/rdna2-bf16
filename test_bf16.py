@@ -182,17 +182,29 @@ class BF16TrainingTests(unittest.TestCase):
         isa_info = profile_report.isa(reg8x8_lib, expected_config=(64, 8, 8, 4, False))
         profile_report.validate_isa_resources(isa_info, (64, 8, 8, 4, False))
 
-        # Exact tensor equality between kernel="control" and kernel="reg8x8" across public APIs
+        # Exact tensor equality between kernel="control" and kernel="reg8x8" across public APIs,
+        # plus direct proof that both forward and backward resolve through linear_reg8x8.so.
+        from unittest.mock import patch
         b = torch.randn((192,), dtype=torch.bfloat16, device="cuda")
         dy = torch.randn((128, 192), dtype=torch.bfloat16, device="cuda")
         outs = {}
-        for kname in ("control", "reg8x8"):
-            xc = x.detach().clone().requires_grad_()
-            wc = w.detach().clone().requires_grad_()
-            bc = b.detach().clone().requires_grad_()
-            y = bf16_linear(xc, wc, bc, kernel=kname)
-            grads = torch.autograd.grad(y, (xc, wc, bc), dy)
-            outs[kname] = (y, *grads)
+        loaded_libs = []
+        orig_load = rdna2._load
+
+        def spy_load(device, symbol="bf16_linear", library_name="linear.so"):
+            loaded_libs.append((symbol, library_name))
+            return orig_load(device, symbol, library_name)
+
+        with patch.object(rdna2, "_load", side_effect=spy_load):
+            for kname in ("control", "reg8x8"):
+                xc = x.detach().clone().requires_grad_()
+                wc = w.detach().clone().requires_grad_()
+                bc = b.detach().clone().requires_grad_()
+                y = bf16_linear(xc, wc, bc, kernel=kname)
+                grads = torch.autograd.grad(y, (xc, wc, bc), dy)
+                outs[kname] = (y, *grads)
+        self.assertIn(("bf16_train_forward", "linear_reg8x8.so"), loaded_libs)
+        self.assertIn(("bf16_backward", "linear_reg8x8.so"), loaded_libs)
         for t_ctrl, t_opt in zip(outs["control"], outs["reg8x8"], strict=True):
             self.assertTrue(torch.equal(t_ctrl, t_opt))
 

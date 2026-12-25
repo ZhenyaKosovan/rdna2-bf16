@@ -18,13 +18,13 @@ All evidence lives in `results/bf16/` and `autoresearch.jsonl`. AC and battery m
 | Sweep Slot 5 (`lds_prefetch`) | Battery, 16-step | 4×4 vs LDS prefetch (2 runs) | −7.92%, −4.99% (0/14 matched wins; rejected) |
 | Finalist selection | Battery, 16-step | `reg8` vs `reg8x8` (3 runs) | **+5.76%, +3.73%, +3.53%** (21/21 matched wins; `reg8x8` selected) |
 | 3-backend confirmation | Battery, 45 updates | Stock vs 4×4 vs `reg8x8` | **6.27×** vs stock (41.95 → 6.69 ms), **−11.57%** vs 4×4; exact control/reg8x8 state |
-| Milestone 4 validation (v2) | Battery, 45 changing batches | 4 supported SwiGLU cases + `M=1000` fallback | ≤0.114% max L2, ≤0.00034% MSE gap vs stock, exact u20 checkpoint reload, 135/135 fallback |
+| Milestone 4 validation (v2) | Battery, 45 changing batches | 4 supported SwiGLU cases + `M=1000` fallback | ≤0.1143% max L2, ≤0.00034% MSE gap vs stock, exact u20 checkpoint reload, 135/135 fallback |
 | Milestone 4 primary SwiGLU | Battery, 16-step, 3 runs | 1024×1024×2048 (`stock` / `4×4` vs `reg8x8`) | **6.45×, 6.56×, 6.24×** vs stock; **+12.01%, +11.70%, +11.46%** vs 4×4 (22/22 matched wins) |
 | Milestone 4 held-out SwiGLU | Battery, 16-step, 3 runs | 768×768×2304 (`stock` / `4×4` vs `reg8x8`) | **5.11×, 5.12×, 5.06×** vs stock; **+9.85%, +10.09%, +10.28%** vs 4×4 (18/18 matched wins) |
 
 Memory (hardened v2 accounting, exact `param + grad + optimizer = persistent`):
 - Primary SwiGLU (`1024×1024×2048`): 96.0 MiB persistent; model-attributable step peak **128.0 MiB** (`reg8x8` and 4×4 control) vs **146.0 MiB** stock (−18.0 MiB vs stock).
-- Held-out SwiGLU (`768×768×2304`): 81.0 MiB persistent; model-attributable step peak **106.6 MiB** (`reg8x8` and 4×4 control) vs **128.3 MiB** stock (−21.7 MiB vs stock).
+- Held-out SwiGLU (`768×768×2304`): 81.0 MiB persistent; model-attributable step peak **106.6 MiB** (`reg8x8` and 4×4 control) vs **128.3 MiB** stock (−21.6 MiB vs stock).
 
 ## Remaining gates (outside this battery session)
 
