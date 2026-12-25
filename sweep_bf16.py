@@ -27,16 +27,21 @@ FLAGS = ['-O3', '-Wall', '-Wextra', '-std=c++17', '-fPIC', '-shared', '--offload
 # Each candidate differs from the 64 x 64, 4 x 4, unroll-4 control by one knob.
 # 'control' builds the exact same kernel in the temporary directory for A/A calibration.
 CANDIDATES = {
-    'control': None,
-    'rows32': '-DBF16_ROWS=32',
-    'reg8': '-DBF16_REG_ROWS=8',
-    'unroll8': '-DBF16_UNROLL=8',
+    'control': (),
+    'rows32': ('-DBF16_ROWS=32',),
+    'reg8': ('-DBF16_REG_ROWS=8',),
+    'unroll8': ('-DBF16_UNROLL=8',),
+    'reg8x8': ('-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8'),
+    'lds_prefetch': ('-DBF16_LDS_PREFETCH=1',),
 }
+# (rows, reg_rows, reg_cols, unroll, lds_prefetch)
 EXPECTED_CONFIG = {
-    'control': (64, 4, 4),
-    'rows32': (32, 4, 4),
-    'reg8': (64, 8, 4),
-    'unroll8': (64, 4, 8),
+    'control': (64, 4, 4, 4, False),
+    'rows32': (32, 4, 4, 4, False),
+    'reg8': (64, 8, 4, 4, False),
+    'unroll8': (64, 4, 4, 8, False),
+    'reg8x8': (64, 8, 8, 4, False),
+    'lds_prefetch': (64, 4, 4, 4, True),
 }
 
 # Frozen predeclared clock-matching rules (v2) for paired rounds.
@@ -54,12 +59,12 @@ CLOCK_MATCHED_RULE = {
 }
 
 
-def build(directory, flag):
+def build(directory, candidate_flags):
     # The binding resolves linear.so relative to __file__. Load a private copy
     # of the unmodified binding so both shared objects can run interleaved.
     source = shutil.copy(ROOT / 'rdna2.py', directory)
     lib_path = Path(directory) / 'linear.so'
-    cmd = ['hipcc', *FLAGS, *([flag] if flag else []), str(ROOT / 'linear.hip'), '-o', str(lib_path)]
+    cmd = ['hipcc', *FLAGS, *candidate_flags, str(ROOT / 'linear.hip'), '-o', str(lib_path)]
     subprocess.run(cmd, check=True)
     spec = importlib.util.spec_from_file_location('rdna2_candidate', source)
     module = importlib.util.module_from_spec(spec)
@@ -505,7 +510,7 @@ def main():
     if not torch.version.hip or '6700S' not in props.name:
         parser.error('expected RX 6700S on ROCm')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
-    flag = CANDIDATES[args.variant]
+    candidate_flags = CANDIDATES[args.variant]
     protocol = (
         'primary_45_updates'
         if args.steps_per_round == STEPS
@@ -521,7 +526,7 @@ def main():
         'variant': args.variant,
         'expected_config': list(EXPECTED_CONFIG[args.variant]),
         'flags': FLAGS,
-        'candidate_flag': flag,
+        'candidate_flags': list(candidate_flags),
         'widths': [1024, 2048, 1024],
         'adamw': {'lr': LR, 'eps': EPS},
         'seed': SEED,
@@ -534,13 +539,13 @@ def main():
         'runs': [],
     }
     with tempfile.TemporaryDirectory() as directory:
-        candidate, candidate_lib = build(directory, flag)
+        candidate, candidate_lib = build(directory, candidate_flags)
         ctrl_isa = isa(ROOT / 'linear.so', expected_config=EXPECTED_CONFIG['control'])
         cand_isa = isa(candidate_lib, expected_config=EXPECTED_CONFIG[args.variant])
         isa_info = {'control': ctrl_isa, 'candidate': cand_isa}
         if args.variant == 'control':
-            r, reg, u = EXPECTED_CONFIG['control']
-            train_keys = [f'{role}_r{r}_reg{reg}_u{u}' for role in ('forward', 'dx', 'dw')]
+            r, rr, rc, u, pf = EXPECTED_CONFIG['control']
+            train_keys = [f'{role}_r{r}_rr{rr}_rc{rc}_u{u}_pf{int(pf)}' for role in ('forward', 'dx', 'dw')]
             isa_info['training_disasm_identical'] = all(
                 ctrl_isa['kernels'][k]['disasm_sha256'] == cand_isa['kernels'][k]['disasm_sha256']
                 for k in train_keys

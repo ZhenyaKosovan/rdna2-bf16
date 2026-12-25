@@ -113,76 +113,126 @@ __device__ __forceinline__ void stage_pack(unsigned (*dst)[Pitch], int offset, P
     }
 }
 
-template<int Rows, bool TransX, bool TransW, typename T, int RegRows = 4, int Unroll = 4>
-__global__ __launch_bounds__(Rows * 16 / RegRows) void linear_tile(
+template<int Rows, int RegRows, int RegCols>
+struct TileGeometry {
+    static_assert(Rows == 32 || Rows == 64);
+    static_assert(RegRows == 4 || RegRows == 8);
+    static_assert(RegCols == 4 || RegCols == 8);
+    static constexpr int cols = 64;
+    static constexpr int threads_x = cols / RegCols;
+    static constexpr int threads_y = Rows / RegRows;
+    static constexpr int block_threads = threads_x * threads_y;
+    // A group of 4 threads stages 32 halves. Every pass loads span rows.
+    static constexpr int span = block_threads / 4;
+    static_assert(Rows % RegRows == 0);
+    static_assert(cols % RegCols == 0);
+    static_assert(block_threads % wave == 0);
+    static_assert(span % 4 == 0);
+    static_assert(Rows % span == 0);
+    static_assert(cols % span == 0);
+    static constexpr int xloads = Rows / span;
+    static constexpr int wloads = cols / span;
+};
+
+template<int RegRows, int RegCols>
+struct Fragment {
+    unsigned ax[RegRows];
+    unsigned bw[RegCols];
+};
+
+template<int RegRows, int RegCols, int XPitch, int WPitch>
+__device__ __forceinline__ Fragment<RegRows, RegCols> read_fragment(
+    const unsigned (&xs)[16][XPitch], const unsigned (&ws)[16][WPitch],
+    int t, int i0, int j0) {
+    Fragment<RegRows, RegCols> f;
+#pragma unroll
+    for (int i = 0; i < RegRows; ++i) f.ax[i] = xs[t][i0 + i];
+#pragma unroll
+    for (int j = 0; j < RegCols; ++j) f.bw[j] = ws[t][j0 + j];
+    return f;
+}
+
+template<typename T, int RegRows, int RegCols>
+__device__ __forceinline__ void accumulate_fragment(
+    const Fragment<RegRows, RegCols>& f, float (&acc)[RegRows][RegCols]) {
+    if constexpr (std::is_same_v<T, _Float16>) {
+        // RDNA 2: two native FP16 products per FP32 accumulator update.
+#pragma unroll
+        for (int i = 0; i < RegRows; ++i) {
+            const auto u = __builtin_bit_cast(HalfPair, f.ax[i]);
+#pragma unroll
+            for (int j = 0; j < RegCols; ++j) {
+                const auto v = __builtin_bit_cast(HalfPair, f.bw[j]);
+                acc[i][j] = __builtin_amdgcn_fdot2(u, v, acc[i][j], false);
+            }
+        }
+    } else {
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+#pragma unroll
+            for (int i = 0; i < RegRows; ++i) {
+                const float u = __uint_as_float(h ? f.ax[i] & 0xffff0000u : f.ax[i] << 16);
+#pragma unroll
+                for (int j = 0; j < RegCols; ++j) {
+                    const float v = __uint_as_float(h ? f.bw[j] & 0xffff0000u : f.bw[j] << 16);
+                    acc[i][j] = fmaf(u, v, acc[i][j]);
+                }
+            }
+        }
+    }
+}
+
+template<int Rows, bool TransX, bool TransW, typename T,
+         int RegRows = 4, int RegCols = 4, int Unroll = 4, bool LdsPrefetch = false>
+__global__ __launch_bounds__((TileGeometry<Rows, RegRows, RegCols>::block_threads))
+void linear_tile(
     const Pack* __restrict__ x, const Pack* __restrict__ w,
     T* __restrict__ y, int n, int stride, const T* bias) {
     constexpr int tile_k = 32;
-    // A group of 4 threads stages 32 halves. Every pass loads Span rows,
-    // including the two-pass case for a 128-thread workgroup and 64 columns.
-    constexpr int span = Rows * 4 / RegRows;
-    static_assert((Rows == 32 || Rows == 64) && (RegRows == 4 || RegRows == 8));
-    constexpr int xloads = Rows / span, wloads = 64 / span;
+    using G = TileGeometry<Rows, RegRows, RegCols>;
     __shared__ unsigned xs[tile_k / 2][Rows + 4];
-    __shared__ unsigned ws[tile_k / 2][64 + 4];
+    __shared__ unsigned ws[tile_k / 2][G::cols + 4];
     const int tid = threadIdx.x;
-    const int top = blockIdx.y * Rows, left = blockIdx.x * 64;
-    const int i0 = tid / 16 * RegRows, j0 = tid % 16 * 4;
+    const int top = blockIdx.y * Rows, left = blockIdx.x * G::cols;
+    const int i0 = tid / G::threads_x * RegRows, j0 = tid % G::threads_x * RegCols;
     const int m = gridDim.y * Rows;
-    Pack a[xloads], b[wloads];
+    Pack a[G::xloads], b[G::wloads];
 #pragma unroll
-    for (int l = 0; l < xloads; ++l)
-        a[l] = load_pack<TransX, span>(x, top + l * span, m, stride, 0);
+    for (int l = 0; l < G::xloads; ++l)
+        a[l] = load_pack<TransX, G::span>(x, top + l * G::span, m, stride, 0);
 #pragma unroll
-    for (int l = 0; l < wloads; ++l)
-        b[l] = load_pack<TransW, span>(w, left + l * span, n, stride, 0);
-    float acc[RegRows][4] = {};
+    for (int l = 0; l < G::wloads; ++l)
+        b[l] = load_pack<TransW, G::span>(w, left + l * G::span, n, stride, 0);
+    float acc[RegRows][RegCols] = {};
     for (int base = 0; base < stride; base += 4) {
 #pragma unroll
-        for (int l = 0; l < xloads; ++l) stage_pack<TransX, span>(xs, l * span, a[l]);
+        for (int l = 0; l < G::xloads; ++l) stage_pack<TransX, G::span>(xs, l * G::span, a[l]);
 #pragma unroll
-        for (int l = 0; l < wloads; ++l) stage_pack<TransW, span>(ws, l * span, b[l]);
+        for (int l = 0; l < G::wloads; ++l) stage_pack<TransW, G::span>(ws, l * G::span, b[l]);
         __syncthreads();
         // Have the next global loads in flight during this tile's arithmetic.
         if (base + 4 < stride) {
 #pragma unroll
-            for (int l = 0; l < xloads; ++l)
-                a[l] = load_pack<TransX, span>(x, top + l * span, m, stride, base + 4);
+            for (int l = 0; l < G::xloads; ++l)
+                a[l] = load_pack<TransX, G::span>(x, top + l * G::span, m, stride, base + 4);
 #pragma unroll
-            for (int l = 0; l < wloads; ++l)
-                b[l] = load_pack<TransW, span>(w, left + l * span, n, stride, base + 4);
+            for (int l = 0; l < G::wloads; ++l)
+                b[l] = load_pack<TransW, G::span>(w, left + l * G::span, n, stride, base + 4);
         }
+        if constexpr (LdsPrefetch) {
+            auto cur = read_fragment<RegRows, RegCols>(xs, ws, 0, i0, j0);
 #pragma clang loop unroll_count(Unroll)
-        for (int t = 0; t < tile_k / 2; ++t) {
-            unsigned ax[RegRows], bw[4];
-#pragma unroll
-            for (int i = 0; i < RegRows; ++i) ax[i] = xs[t][i0 + i];
-#pragma unroll
-            for (int j = 0; j < 4; ++j) bw[j] = ws[t][j0 + j];
-            if constexpr (std::is_same_v<T, _Float16>) {
-                // RDNA 2: two native FP16 products per FP32 accumulator update.
-#pragma unroll
-                for (int i = 0; i < RegRows; ++i) {
-                    const auto u = __builtin_bit_cast(HalfPair, ax[i]);
-#pragma unroll
-                    for (int j = 0; j < 4; ++j) {
-                        const auto v = __builtin_bit_cast(HalfPair, bw[j]);
-                        acc[i][j] = __builtin_amdgcn_fdot2(u, v, acc[i][j], false);
-                    }
-                }
-            } else {
-#pragma unroll
-                for (int h = 0; h < 2; ++h) {
-#pragma unroll
-                    for (int i = 0; i < RegRows; ++i) {
-                        const float u = __uint_as_float(h ? ax[i] & 0xffff0000u : ax[i] << 16);
-#pragma unroll
-                        for (int j = 0; j < 4; ++j) {
-                            const float v = __uint_as_float(h ? bw[j] & 0xffff0000u : bw[j] << 16);
-                            acc[i][j] = fmaf(u, v, acc[i][j]);
-                        }
-                    }
-                }
+            for (int t = 0; t < tile_k / 2 - 1; ++t) {
+                auto next = read_fragment<RegRows, RegCols>(xs, ws, t + 1, i0, j0);
+                accumulate_fragment<T>(cur, acc);
+                cur = next;
+            }
+            accumulate_fragment<T>(cur, acc);
+        } else {
+#pragma clang loop unroll_count(Unroll)
+            for (int t = 0; t < tile_k / 2; ++t) {
+                auto cur = read_fragment<RegRows, RegCols>(xs, ws, t, i0, j0);
+                accumulate_fragment<T>(cur, acc);
             }
         }
         __syncthreads();
@@ -190,7 +240,7 @@ __global__ __launch_bounds__(Rows * 16 / RegRows) void linear_tile(
 #pragma unroll
     for (int i = 0; i < RegRows; ++i)
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
+        for (int j = 0; j < RegCols; ++j) {
             const int col = left + j0 + j;
             float value = acc[i][j];
             if (bias) value += float(bias[col]);
@@ -205,19 +255,29 @@ __global__ __launch_bounds__(Rows * 16 / RegRows) void linear_tile(
 #ifndef BF16_REG_ROWS
 #define BF16_REG_ROWS 4
 #endif
+#ifndef BF16_REG_COLS
+#define BF16_REG_COLS 4
+#endif
 #ifndef BF16_UNROLL
 #define BF16_UNROLL 4
+#endif
+#ifndef BF16_LDS_PREFETCH
+#define BF16_LDS_PREFETCH 0
 #endif
 
 template<bool TransX, bool TransW, typename T>
 void project(const Pack* a, const Pack* b, T* out, int m, int n, int k,
              hipStream_t stream, const T* bias = nullptr) {
     constexpr bool bf = std::is_same_v<T, hip_bfloat16>;
-    constexpr int rows = bf ? BF16_ROWS : 64, reg = bf ? BF16_REG_ROWS : 4;
+    constexpr int rows = bf ? BF16_ROWS : 64;
+    constexpr int reg_rows = bf ? BF16_REG_ROWS : 4;
+    constexpr int reg_cols = bf ? BF16_REG_COLS : 4;
     constexpr int unroll = bf ? BF16_UNROLL : 4;
+    constexpr bool prefetch = bf && (BF16_LDS_PREFETCH != 0);
+    using G = TileGeometry<rows, reg_rows, reg_cols>;
     const dim3 grid(n / 64, m / rows);
-    linear_tile<rows, TransX, TransW, T, reg, unroll><<<grid, rows * 16 / reg, 0, stream>>>(
-        a, b, out, n, k / 8, bias);
+    linear_tile<rows, TransX, TransW, T, reg_rows, reg_cols, unroll, prefetch>
+        <<<grid, G::block_threads, 0, stream>>>(a, b, out, n, k / 8, bias);
 }
 
 // One launch path for training. T determines the packed representation, math,

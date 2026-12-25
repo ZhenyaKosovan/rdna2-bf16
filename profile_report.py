@@ -18,21 +18,34 @@ _META_FIELDS = (
     'vgpr_count', 'sgpr_count', 'vgpr_spill_count', 'sgpr_spill_count',
     'group_segment_fixed_size', 'private_segment_fixed_size',
 )
+_OPTIONAL_META_FIELDS = ('wavefront_size', 'max_flat_workgroup_size')
+_SYM_RE = re.compile(
+    r'\.name:\s+(\w*linear_tileILi(\d+)ELb([01])ELb([01])E\d+hip_bfloat16'
+    r'Li(\d+)ELi(\d+)ELi(\d+)ELb([01])EE\w*)'
+)
+
+
+def _inner_loop_excerpt(disasm, count=24):
+    lines = [line.split('//')[0].strip() for line in disasm.splitlines() if line.strip()]
+    for idx, line in enumerate(lines):
+        if line.startswith('ds_read'):
+            return lines[idx:idx + count]
+    return []
 
 
 def parse_isa(notes, text, *, expected_config=None, code_object_sha256=None):
-    """Parse gfx1030 ELF notes and disassembly for BF16 linear_tile symbols."""
+    """Parse gfx1030 ELF notes and disassembly for BF16 linear_tile symbols.
+
+    expected_config is a 5-tuple: (rows, reg_rows, reg_cols, unroll, lds_prefetch).
+    """
     symbols = dict(re.findall(r'^\w+ <(\w+)>:\n(.*?)(?=^\w+ <|\Z)', text, re.M | re.S))
     kernels = {}
     roles_by_config = defaultdict(set)
     for block in notes.split('  - .args:'):
-        match = re.search(
-            r'\.name:\s+(\w*linear_tileILi(\d+)ELb([01])ELb([01])E\d+hip_bfloat16Li(\d+)ELi(\d+)E\w*)',
-            block,
-        )
+        match = _SYM_RE.search(block)
         if not match:
             continue
-        symbol, rows, a, b, reg_rows, unroll = match.groups()
+        symbol, rows, a, b, reg_rows, reg_cols, unroll, pf = match.groups()
         if (a, b) not in _ROLES:
             raise ValueError(f'unsupported transpose flags ({a}, {b}) in symbol {symbol}')
         role = _ROLES[a, b]
@@ -44,26 +57,35 @@ def parse_isa(notes, text, *, expected_config=None, code_object_sha256=None):
             if not field_match:
                 raise ValueError(f'missing metadata field .{field} for symbol {symbol}')
             meta[field] = int(field_match[1])
+        for field in _OPTIONAL_META_FIELDS:
+            field_match = re.search(rf'\.{field}:\s+(\d+)', block)
+            if field_match:
+                meta[field] = int(field_match[1])
         disasm = symbols[symbol]
         ops = Counter(re.findall(r'^\s*([a-z][a-z0-9_]+)\b', disasm, re.M))
+        pf_bool = bool(int(pf))
         data = {
             'role': role,
             'rows': int(rows),
             'reg_rows': int(reg_rows),
+            'reg_cols': int(reg_cols),
             'unroll': int(unroll),
+            'lds_prefetch': pf_bool,
             **meta,
             'disasm_sha256': hashlib.sha256(disasm.encode()).hexdigest(),
             'static_instructions': {k: v for k, v in ops.items() if k.startswith(
                 ('v_fma', 'v_perm', 'v_lshl', 'v_lshr', 'v_and', 'v_bfe',
-                 'ds_read', 'ds_write', 'global_load', 's_barrier', 'scratch_'))},
+                 'ds_read', 'ds_write', 'global_load', 's_barrier', 's_waitcnt', 'scratch_'))},
+            'inner_loop_excerpt': _inner_loop_excerpt(disasm),
         }
-        key = f'{role}_r{rows}_reg{reg_rows}_u{unroll}'
+        key = f'{role}_r{rows}_rr{reg_rows}_rc{reg_cols}_u{unroll}_pf{int(pf_bool)}'
         if key in kernels:
             raise ValueError(f'duplicate BF16 ISA key: {key}')
         kernels[key] = data
-        roles_by_config[(int(rows), int(reg_rows), int(unroll))].add(role)
+        roles_by_config[(int(rows), int(reg_rows), int(reg_cols), int(unroll), pf_bool)].add(role)
     if expected_config is not None:
-        cfg = tuple(expected_config)
+        r, rr, rc, u, pf_exp = expected_config
+        cfg = (int(r), int(rr), int(rc), int(u), bool(pf_exp))
         missing = {'forward', 'dx', 'dw'} - roles_by_config.get(cfg, set())
         if missing:
             raise ValueError(

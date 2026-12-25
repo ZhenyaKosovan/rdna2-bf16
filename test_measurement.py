@@ -247,8 +247,11 @@ class MeasurementTests(unittest.TestCase):
         self.assertIn('corrupt sysfs value', str(ctx.exception))
 
     def test_isa_parsing_validation(self):
-        def block(rows, a, b, reg, unroll, vgpr=48):
-            sym = f'_ZN12_GLOBAL__N_111linear_tileILi{rows}ELb{a}ELb{b}E12hip_bfloat16Li{reg}ELi{unroll}EEEv'
+        def block(rows, a, b, rr, rc, unroll, pf=0, vgpr=48):
+            sym = (
+                f'_ZN12_GLOBAL__N_111linear_tileILi{rows}ELb{a}ELb{b}'
+                f'E12hip_bfloat16Li{rr}ELi{rc}ELi{unroll}ELb{pf}EEEv'
+            )
             note = (
                 f'  - .args:\n'
                 f'    .name: {sym}\n'
@@ -258,28 +261,52 @@ class MeasurementTests(unittest.TestCase):
                 f'    .sgpr_spill_count: 0\n'
                 f'    .group_segment_fixed_size: 8704\n'
                 f'    .private_segment_fixed_size: 0\n'
+                f'    .wavefront_size: 32\n'
+                f'    .max_flat_workgroup_size: 64\n'
             )
-            dis = f'0000000000000000 <{sym}>:\n\tv_fmac_f32_e32 v0, v1, v2\n\ts_barrier\n'
+            dis = (
+                f'0000000000000000 <{sym}>:\n'
+                f'\tds_read_b128 v[0:3], v4\n'
+                f'\ts_waitcnt lgkmcnt(0)\n'
+                f'\tv_fmac_f32_e32 v0, v1, v2\n'
+                f'\ts_barrier\n'
+            )
             return note, dis
 
         parts = [
-            block(32, 0, 0, 4, 4, 52),  # inference tile32
-            block(64, 0, 0, 4, 4, 47),  # inference tile64
-            block(64, 0, 0, 8, 4, 72),  # reg8 forward
-            block(64, 0, 1, 8, 4, 74),  # reg8 dx
-            block(64, 1, 1, 8, 4, 76),  # reg8 dw
+            block(32, 0, 0, 4, 4, 4, 0, 52),  # inference tile32
+            block(64, 0, 0, 4, 4, 4, 0, 47),  # inference tile64
+            block(64, 0, 0, 8, 8, 4, 0, 96),  # reg8x8 forward
+            block(64, 0, 1, 8, 8, 4, 0, 98),  # reg8x8 dx
+            block(64, 1, 1, 8, 8, 4, 0, 99),  # reg8x8 dw
         ]
         notes = '\n'.join(n for n, _ in parts)
         text = '\n'.join(d for _, d in parts)
-        parsed = profile_report.parse_isa(notes, text, expected_config=(64, 8, 4), code_object_sha256='abc')
-        self.assertEqual(parsed['kernels']['forward_r64_reg8_u4']['vgpr_count'], 72)
-        self.assertEqual(parsed['kernels']['forward_r64_reg4_u4']['vgpr_count'], 47)
+        parsed = profile_report.parse_isa(
+            notes, text, expected_config=(64, 8, 8, 4, False), code_object_sha256='abc'
+        )
+        fwd = parsed['kernels']['forward_r64_rr8_rc8_u4_pf0']
+        self.assertEqual(fwd['vgpr_count'], 96)
+        self.assertEqual(fwd['reg_cols'], 8)
+        self.assertFalse(fwd['lds_prefetch'])
+        self.assertEqual(fwd['wavefront_size'], 32)
+        self.assertEqual(fwd['max_flat_workgroup_size'], 64)
+        self.assertEqual(fwd['static_instructions']['s_waitcnt'], 1)
+        self.assertEqual(parsed['kernels']['forward_r64_rr4_rc4_u4_pf0']['vgpr_count'], 47)
+        # Wrong register columns rejected
         with self.assertRaises(ValueError):
-            profile_report.parse_isa(notes, text, expected_config=(64, 4, 8))
+            profile_report.parse_isa(notes, text, expected_config=(64, 8, 4, 4, False))
+        # Wrong prefetch flag rejected
+        with self.assertRaises(ValueError):
+            profile_report.parse_isa(notes, text, expected_config=(64, 8, 8, 4, True))
+        # Missing backward role rejected
+        no_dw_notes = '\n'.join(n for n, _ in parts[:-1])
+        with self.assertRaises(ValueError):
+            profile_report.parse_isa(no_dw_notes, text, expected_config=(64, 8, 8, 4, False))
         # Duplicate symbol key rejected
         dup_notes = notes + '\n' + parts[2][0]
         with self.assertRaises(ValueError):
-            profile_report.parse_isa(dup_notes, text, expected_config=(64, 8, 4))
+            profile_report.parse_isa(dup_notes, text, expected_config=(64, 8, 8, 4, False))
 
     def test_replay_control_aa_json(self):
         aa_path = ROOT / 'results/bf16/phase3/control-aa.json'

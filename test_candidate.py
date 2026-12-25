@@ -1,0 +1,134 @@
+"""Compile an isolated candidate library, inspect its ISA, and verify exact correctness."""
+
+import argparse
+import json
+import sys
+import tempfile
+import unittest
+
+import torch
+
+import profile_report
+import rdna2 as control_mod
+from sweep_bf16 import CANDIDATES, EXPECTED_CONFIG, build
+
+SHAPES = [
+    (64, 64, 64),
+    (128, 192, 64),
+    (192, 320, 128),
+    (320, 192, 256),
+    (1024, 2048, 1024),
+    (1024, 1024, 2048),
+]
+
+
+def verify_exact_vs_control(cand_mod):
+    """Compare candidate against control on exact BF16 forward, bias, dX, dW, dB."""
+    stream = torch.cuda.Stream()
+    rng = torch.Generator().manual_seed(1769)
+    checked = 0
+    for m, n, k in SHAPES:
+        x_base = torch.randn((m, k), generator=rng).bfloat16().cuda()
+        w_base = torch.randn((n, k), generator=rng).bfloat16().cuda()
+        b_base = torch.randn((n,), generator=rng).bfloat16().cuda()
+        dy = torch.randn((m, n), generator=rng).bfloat16().cuda()
+        for use_bias in (False, True):
+            for need_x, need_w in ((True, True), (True, False), (False, True)):
+                with torch.cuda.stream(stream):
+                    def run_one(mod, impl):
+                        x = x_base.detach().clone().requires_grad_(need_x)
+                        w = w_base.detach().clone().requires_grad_(need_w)
+                        b = b_base.detach().clone().requires_grad_(use_bias) if use_bias else None
+                        y = mod.bf16_linear(x, w, b, backward_impl=impl)
+                        leaves = tuple(t for t in (x, w, b) if t is not None and t.requires_grad)
+                        grads = torch.autograd.grad(y, leaves, dy)
+                        return y, grads
+
+                    ref_y, ref_g = run_one(control_mod, 'direct')
+                    cand_y, cand_g = run_one(cand_mod, 'direct')
+                    cand_copy_y, cand_copy_g = run_one(cand_mod, 'copy')
+                torch.cuda.synchronize()
+                if not torch.equal(cand_y, ref_y):
+                    raise AssertionError(f'forward mismatch vs control at {(m, n, k)} bias={use_bias}')
+                if not torch.equal(cand_copy_y, cand_y):
+                    raise AssertionError(f'forward copy vs direct mismatch at {(m, n, k)}')
+                for idx, (cg, rg, ccg) in enumerate(zip(cand_g, ref_g, cand_copy_g, strict=True)):
+                    if not torch.equal(cg, rg):
+                        raise AssertionError(
+                            f'grad[{idx}] mismatch vs control at {(m, n, k)} bias={use_bias} '
+                            f'need={(need_x, need_w)}'
+                        )
+                    if not torch.equal(cg, ccg):
+                        raise AssertionError(
+                            f'grad[{idx}] direct vs copy mismatch at {(m, n, k)} bias={use_bias} '
+                            f'need={(need_x, need_w)}'
+                        )
+                checked += 1
+    return checked
+
+
+def run_existing_suites_against(cand_mod):
+    """Run test_linear (including FP16TrainingTests) and test_bf16 against cand_mod."""
+    import test_bf16
+    import test_linear
+
+    orig_rdna2 = sys.modules.get('rdna2')
+    orig_bf16_linear = test_bf16.bf16_linear
+    orig_BF16Linear = test_bf16.BF16Linear
+    orig_linear = test_linear.linear
+    orig_fp16_linear = test_linear.fp16_linear
+    try:
+        sys.modules['rdna2'] = cand_mod
+        test_bf16.bf16_linear = cand_mod.bf16_linear
+        test_bf16.BF16Linear = cand_mod.BF16Linear
+        test_linear.linear = cand_mod.linear
+        test_linear.fp16_linear = cand_mod.fp16_linear
+        loader = unittest.TestLoader()
+        suite = unittest.TestSuite([
+            loader.loadTestsFromTestCase(test_linear.LinearTests),
+            loader.loadTestsFromTestCase(test_linear.FP16TrainingTests),
+            loader.loadTestsFromTestCase(test_bf16.BF16TrainingTests),
+        ])
+        runner = unittest.TextTestRunner(verbosity=2, stream=sys.stderr)
+        res = runner.run(suite)
+        if not res.wasSuccessful():
+            raise SystemExit(1)
+        return res.testsRun
+    finally:
+        if orig_rdna2 is not None:
+            sys.modules['rdna2'] = orig_rdna2
+        test_bf16.bf16_linear = orig_bf16_linear
+        test_bf16.BF16Linear = orig_BF16Linear
+        test_linear.linear = orig_linear
+        test_linear.fp16_linear = orig_fp16_linear
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('variant', choices=CANDIDATES)
+    args = parser.parse_args()
+    flags = CANDIDATES[args.variant]
+    cfg = EXPECTED_CONFIG[args.variant]
+    with tempfile.TemporaryDirectory() as directory:
+        cand_mod, lib_path = build(directory, flags)
+        isa_info = profile_report.isa(lib_path, expected_config=cfg)
+        exact_cases = verify_exact_vs_control(cand_mod)
+        suite_tests = run_existing_suites_against(cand_mod)
+    r, rr, rc, u, pf = cfg
+    train_kernels = {
+        role: isa_info['kernels'][f'{role}_r{r}_rr{rr}_rc{rc}_u{u}_pf{int(pf)}']
+        for role in ('forward', 'dx', 'dw')
+    }
+    print(json.dumps({
+        'variant': args.variant,
+        'candidate_flags': list(flags),
+        'expected_config': list(cfg),
+        'exact_cases_passed': exact_cases,
+        'unit_tests_passed': suite_tests,
+        'code_object_sha256': isa_info['code_object_sha256'],
+        'training_kernels': train_kernels,
+    }, indent=2))
+
+
+if __name__ == '__main__':
+    main()
