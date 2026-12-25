@@ -7,10 +7,12 @@ import time
 import unittest
 from unittest.mock import patch
 
+import confirm_bf16
 import profile_bf16
 import profile_report
 import sweep_bf16
 import train_bf16
+import train_gated_bf16
 
 ROOT = Path(__file__).resolve().parent
 
@@ -406,6 +408,28 @@ class MeasurementTests(unittest.TestCase):
                 self.assertEqual(cm['count'], exp_count)
                 self.assertEqual(cm['wins'], exp_wins)
                 self.assertAlmostEqual(cm['step_reduction_pct'], run['clock_matched']['step_reduction_pct'], places=6)
+
+    def test_three_backend_schedule_pair_balance(self):
+        # Across all 6 starting perms, every pair appears equally often in both relative orders
+        for sp in range(6):
+            sched = confirm_bf16.build_schedule(sp, rounds=8)
+            self.assertEqual(len(sched), 8)
+            self.assertEqual(len(set(sched[:6])), 6)
+            for a, b in (('stock', 'control'), ('stock', 'candidate'), ('control', 'candidate')):
+                a_before_b = sum(p.index(a) < p.index(b) for p in sched)
+                self.assertEqual(a_before_b, 4)
+        # Middle positions across perms (0, 3, 4) are balanced (8, 8, 8)
+        mids = [p[1] for sp in (0, 3, 4) for p in confirm_bf16.build_schedule(sp, rounds=8)]
+        for k in ('stock', 'control', 'candidate'):
+            self.assertEqual(mids.count(k), 8)
+
+    def test_gated_cli_validation(self):
+        with self.assertRaises(SystemExit):
+            train_gated_bf16.parse_args(['reg8x8', '--validate-only', '--benchmark-only'])
+        with self.assertRaises(SystemExit):
+            train_gated_bf16.parse_args(['reg8x8', '--steps-per-round', '0'])
+        with self.assertRaises(SystemExit):
+            train_gated_bf16.parse_args(['reg8x8', '--sample-interval-ms', 'nan'])
 
 
 if __name__ == '__main__':

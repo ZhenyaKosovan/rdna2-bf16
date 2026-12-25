@@ -21,7 +21,7 @@ import torch
 from profile_bf16 import sample_hwmon
 from profile_report import isa, validate_isa_resources
 from sweep_bf16 import (CANDIDATES, EXPECTED_CONFIG, FLAGS, ROOT, _distribution,
-                        _provenance, build)
+                        _provenance, build, read_ac_online, summarize_telemetry)
 from train_bf16 import (BATCH, BF16Linear, EPS, LR, MAX_LOSS_GAP, ROUNDS, SEED,
                         STEPS, WARMUP, autoencoder, evaluate, forward, preflight,
                         train_step, validate_update)
@@ -69,32 +69,22 @@ def measure_balanced(operations, schedule, *, backward=False, recorder=None, ste
     return samples, peaks
 
 
-def summarize_three_backend_telemetry(round_windows, raw_samples, steps=STEPS):
-    if not raw_samples:
-        raise RuntimeError('No readable hwmon samples')
-    t0 = min(raw_samples[0][0], round_windows[0][2])
-    entries = []
-    for round_idx, backend, start, end in round_windows:
-        win = [v for a, b, v in raw_samples if start <= a and b <= end]
-        entry = {
-            'round': round_idx,
-            'backend': backend,
-            'start_ns': start - t0,
-            'end_ns': end - t0,
-            'step_ms': (end - start) / (steps * 1e6),
-            'samples': len(win),
-        }
-        if win:
-            entry.update({
-                'sclk_median_mhz': median(v['sclk_mhz'] for v in win),
-                'sclk_min_mhz': min(v['sclk_mhz'] for v in win),
-                'sclk_max_mhz': max(v['sclk_mhz'] for v in win),
-                'mclk_median_mhz': median(v['mclk_mhz'] for v in win),
-                'power_median_w': median(v['power_w'] for v in win),
-                'junction_median_c': median(v['junction_c'] for v in win),
-            })
-        entries.append(entry)
-    return entries
+def validate_three_backend_recorder(round_windows, times, schedule, steps=STEPS):
+    expected_len = len(schedule) * 3
+    if len(round_windows) != expected_len:
+        raise ValueError(f'expected {expected_len} windows, got {len(round_windows)}')
+    prev_end = None
+    for idx, (round_idx, backend, start, end) in enumerate(round_windows):
+        exp_round = idx // 3
+        exp_backend = schedule[exp_round][idx % 3]
+        if round_idx != exp_round or backend != exp_backend:
+            raise ValueError(f'schedule mismatch at {idx}: got {(round_idx, backend)}, expected {(exp_round, exp_backend)}')
+        if end <= start or (prev_end is not None and start < prev_end):
+            raise ValueError(f'invalid window timestamps at {idx}: {start}..{end}')
+        prev_end = end
+        rec_ms = (end - start) / (steps * 1e6)
+        if abs(rec_ms - times[backend][round_idx]) > 1e-6:
+            raise ValueError(f'timing mismatch at {(round_idx, backend)}')
 
 
 def main():
@@ -108,6 +98,7 @@ def main():
     if not torch.version.hip or '6700S' not in props.name:
         parser.error('expected RX 6700S on ROCm')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
+    ac_online_start = read_ac_online()
     schedule = build_schedule(args.start_perm, ROUNDS)
     cand_flags = CANDIDATES[args.variant]
 
@@ -164,6 +155,7 @@ def main():
         round_windows = []
         with sample_hwmon(args.sample_interval_ms / 1000.0) as capture:
             step_ms, _ = measure_balanced(step_ops, schedule, recorder=round_windows)
+        validate_three_backend_recorder(round_windows, step_ms, schedule)
 
         # Validate every backend against stock + exact control-vs-candidate final state
         backends_out = {}
@@ -203,13 +195,15 @@ def main():
                 if not torch.equal(sc[s_key], sk[s_key]):
                     raise RuntimeError(f'final AdamW state[{s_key}] mismatch control vs candidate: {name}')
 
-        round_telemetry = summarize_three_backend_telemetry(round_windows, capture.samples)
+        round_telemetry, _, raw_samples_out = summarize_telemetry(round_windows, capture.samples)
         result = {
             'precision': 'bf16',
             'protocol': 'three_backend_primary_45_updates',
             'gpu': props.name,
             'arch': props.gcnArchName,
             'profile': profile_path.read_text().strip() if profile_path.exists() else None,
+            'ac_online_start': ac_online_start,
+            'ac_online_end': read_ac_online(),
             'provenance': _provenance(),
             'variant': args.variant,
             'candidate_flags': list(cand_flags),
@@ -245,6 +239,7 @@ def main():
             'hwmon_device': capture.device_info,
             'sampler_health': capture.health(),
             'round_telemetry': round_telemetry,
+            'raw_samples': raw_samples_out,
             'isa': {'control': ctrl_isa, 'candidate': cand_isa},
         }
     print(json.dumps(result, indent=2, allow_nan=False))

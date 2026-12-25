@@ -368,6 +368,19 @@ def clock_matched_summary(times, by_round, *, rule=CLOCK_MATCHED_RULE, rounds=RO
     return summary
 
 
+def read_ac_online():
+    for supply in sorted(Path('/sys/class/power_supply').glob('*')):
+        type_file = supply / 'type'
+        online_file = supply / 'online'
+        if type_file.exists() and online_file.exists():
+            try:
+                if type_file.read_text().strip() == 'Mains':
+                    return online_file.read_text().strip() == '1'
+            except OSError:
+                pass
+    return None
+
+
 def _provenance():
     def run_text(cmd):
         try:
@@ -379,20 +392,11 @@ def _provenance():
     git_status = run_text(['git', 'status', '--porcelain'])
     hipcc_out = run_text(['hipcc', '--version'])
     hipcc_version = hipcc_out.splitlines()[0] if hipcc_out else None
-    ac_online = None
-    for supply in sorted(Path('/sys/class/power_supply').glob('*')):
-        type_file = supply / 'type'
-        online_file = supply / 'online'
-        if type_file.exists() and online_file.exists():
-            try:
-                if type_file.read_text().strip() == 'Mains':
-                    ac_online = online_file.read_text().strip() == '1'
-                    break
-            except OSError:
-                pass
+    ac_online = read_ac_online()
     sources = {}
     for name in ('linear.hip', 'rdna2.py', 'train_bf16.py', 'profile_bf16.py',
-                 'profile_report.py', 'sweep_bf16.py'):
+                 'profile_report.py', 'sweep_bf16.py', 'confirm_bf16.py',
+                 'train_gated_bf16.py', 'autoresearch.sh'):
         path = ROOT / name
         if path.exists():
             sources[name] = hashlib.sha256(path.read_bytes()).hexdigest()

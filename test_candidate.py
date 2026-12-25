@@ -106,12 +106,14 @@ def run_existing_suites_against(cand_mod):
     orig_rdna2 = sys.modules.get('rdna2')
     orig_bf16_linear = test_bf16.bf16_linear
     orig_BF16Linear = test_bf16.BF16Linear
+    orig_DispatchLinear = test_bf16.DispatchLinear
     orig_linear = test_linear.linear
     orig_fp16_linear = test_linear.fp16_linear
     try:
         sys.modules['rdna2'] = cand_mod
         test_bf16.bf16_linear = cand_mod.bf16_linear
         test_bf16.BF16Linear = cand_mod.BF16Linear
+        test_bf16.DispatchLinear = cand_mod.DispatchLinear
         test_linear.linear = cand_mod.linear
         test_linear.fp16_linear = cand_mod.fp16_linear
         loader = unittest.TestLoader()
@@ -130,6 +132,7 @@ def run_existing_suites_against(cand_mod):
             sys.modules['rdna2'] = orig_rdna2
         test_bf16.bf16_linear = orig_bf16_linear
         test_bf16.BF16Linear = orig_BF16Linear
+        test_bf16.DispatchLinear = orig_DispatchLinear
         test_linear.linear = orig_linear
         test_linear.fp16_linear = orig_fp16_linear
 

@@ -20,7 +20,7 @@ from profile_bf16 import sample_hwmon
 from profile_report import isa, validate_isa_resources
 from rdna2 import DispatchLinear, bf16_linear as control_bf16_linear
 from sweep_bf16 import (CANDIDATES, EXPECTED_CONFIG, ROOT, _distribution,
-                        _provenance, build, clock_matched_summary,
+                        _provenance, build, clock_matched_summary, read_ac_online,
                         summarize_order_effects, summarize_telemetry,
                         validate_recorder)
 from train_bf16 import EPS, LR, MAX_LOSS_GAP, MAX_REL_L2, ROUNDS, STEPS, WARMUP
@@ -185,19 +185,23 @@ def _check_moments(model, opt, expected_steps):
     return nonzero
 
 
+def _step_once(model, opt, x, y):
+    opt.zero_grad(set_to_none=True)
+    _, loss = _forward_loss(model, x, y)
+    loss.backward()
+    opt.step()
+
+
 def _measure_memory(model_factory, init_state, x, y):
-    """Measure persistent bytes and full training-step peak allocated memory cleanly."""
+    """Measure persistent bytes and model-attributable peak step memory cleanly."""
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
     base = torch.cuda.memory_allocated()
     model = model_factory()
     model.load_state_dict(init_state, strict=True)
     opt = torch.optim.AdamW(model.parameters(), lr=LR, eps=EPS)
-    # Run one step to materialize gradients and AdamW moments
-    opt.zero_grad(set_to_none=True)
-    _, loss = _forward_loss(model, x, y)
-    loss.backward()
-    opt.step()
+    # Run one step in a helper so temporary predictions and loss go out of scope.
+    _step_once(model, opt, x, y)
     torch.cuda.synchronize()
     param_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
     grad_bytes = sum(p.grad.numel() * p.grad.element_size() for p in model.parameters())
@@ -209,21 +213,20 @@ def _measure_memory(model_factory, init_state, x, y):
     persistent = torch.cuda.memory_allocated() - base
     torch.cuda.reset_peak_memory_stats()
     before_step = torch.cuda.memory_allocated()
-    opt.zero_grad(set_to_none=True)
-    _, loss = _forward_loss(model, x, y)
-    loss.backward()
-    opt.step()
+    _step_once(model, opt, x, y)
     torch.cuda.synchronize()
     peak_total = torch.cuda.max_memory_allocated()
+    model_peak = peak_total - base
     incremental_peak = peak_total - before_step
-    del model, opt, loss
+    del model, opt
     torch.cuda.empty_cache()
     return {
         'param_bytes': param_bytes,
         'grad_bytes': grad_bytes,
         'optimizer_state_bytes': opt_bytes,
         'persistent_allocated_bytes': persistent,
-        'step_peak_total_bytes': peak_total,
+        'model_attributable_peak_bytes': model_peak,
+        'process_peak_total_bytes': peak_total,
         'step_incremental_peak_bytes': incremental_peak,
     }
 
@@ -311,9 +314,13 @@ def validate_case(case_name, cfg, cand_adapter):
             payload = torch.load(ckpt_path, weights_only=False)
             if payload['update'] != CKPT_UPDATE:
                 raise RuntimeError('checkpoint update mismatch')
-            # Cross-backend strict=True reload into stock nn.Linear GatedBlock
+            # Cross-backend strict=True reload into stock nn.Linear GatedBlock + forward eval
             stock_reload = GatedBlock(width, hidden, nn.Linear).cuda()
             stock_reload.load_state_dict(payload['model'], strict=True)
+            with torch.no_grad():
+                stock_loaded_u20_eval = F.mse_loss(stock_reload(eval_x), eval_y).item()
+            if not math.isfinite(stock_loaded_u20_eval):
+                raise RuntimeError('nonfinite stock evaluation after strict state_dict load')
             # Same-backend deterministic continuation
             reloaded = factories['candidate']()
             reloaded.load_state_dict(payload['model'], strict=True)
@@ -328,11 +335,16 @@ def validate_case(case_name, cfg, cand_adapter):
                 reloaded_opt.step()
             reloaded_eval = _eval_common(eval_ref, reloaded, eval_x, eval_y)
             uninterrupted_eval = trajectories['candidate'][-1]['eval_mse']
+            eval_abs_diff = abs(uninterrupted_eval - reloaded_eval)
+            if eval_abs_diff != 0.0:
+                raise RuntimeError(f'checkpoint reload eval MSE diff {eval_abs_diff} != 0')
             for (name, p_un), (_, p_re) in zip(
                 models['candidate'].named_parameters(), reloaded.named_parameters(), strict=True
             ):
                 if not torch.equal(p_un.detach(), p_re.detach()):
                     raise RuntimeError(f'checkpoint reload param mismatch: {name}')
+                if not torch.equal(p_un.grad, p_re.grad):
+                    raise RuntimeError(f'checkpoint reload grad mismatch: {name}')
                 su, sr = opts['candidate'].state[p_un], reloaded_opt.state[p_re]
                 for sk in ('step', 'exp_avg', 'exp_avg_sq'):
                     if not torch.equal(su[sk], sr[sk]):
@@ -341,11 +353,13 @@ def validate_case(case_name, cfg, cand_adapter):
                 'checkpoint_update': CKPT_UPDATE,
                 'final_update': TOTAL_VAL_UPDATES,
                 'stock_strict_state_dict_load': True,
+                'stock_loaded_u20_eval_mse': stock_loaded_u20_eval,
                 'same_backend_exact_param_match': True,
+                'same_backend_exact_grad_match': True,
                 'same_backend_exact_optimizer_match': True,
                 'uninterrupted_eval_mse': uninterrupted_eval,
                 'reloaded_eval_mse': reloaded_eval,
-                'eval_mse_abs_diff': abs(uninterrupted_eval - reloaded_eval),
+                'eval_mse_abs_diff': eval_abs_diff,
             }
 
     # Verify dispatch counts, moments, decreasing held-out MSE, stock MSE gap, exact control==candidate
@@ -408,14 +422,22 @@ def validate_case(case_name, cfg, cand_adapter):
 
 
 def benchmark_pair(case_name, cfg, base_factory, cand_factory, steps_per_round,
-                   sample_interval_s, reverse_start):
-    """Clean timed paired comparison on changing GPU-resident minibatches (no hooks/eval/ckpt)."""
+                   sample_interval_s, reverse_start, *, baseline_is_stock=False):
+    """Clean timed paired comparison on changing GPU-resident minibatches (no hooks/eval/ckpt).
+
+    Verifies cursors, optimizer updates, moments, dispatch counts, and common-evaluator
+    MSE strictly AFTER timing and telemetry finish.
+    """
     batch, width, hidden, seed = cfg['batch'], cfg['width'], cfg['hidden'], cfg['seed']
     total_steps = WARMUP + ROUNDS * steps_per_round
-    train_x, train_y, _, _ = _make_dataset(batch, width, hidden, seed, total_steps)
+    train_x, train_y, eval_x, eval_y = _make_dataset(batch, width, hidden, seed, total_steps)
 
     torch.manual_seed(seed)
-    init_state = GatedBlock(width, hidden, nn.Linear).cuda().state_dict()
+    init_ref = GatedBlock(width, hidden, nn.Linear).cuda()
+    init_state = {k: v.detach().clone() for k, v in init_ref.state_dict().items()}
+    eval_ref = GatedBlock(width, hidden, nn.Linear).cuda()
+    initial_eval = _eval_common(eval_ref, init_ref, eval_x, eval_y)
+
     models = {'control': base_factory(), 'candidate': cand_factory()}
     for m in models.values():
         m.load_state_dict(init_state, strict=True)
@@ -456,8 +478,47 @@ def benchmark_pair(case_name, cfg, base_factory, cand_factory, steps_per_round,
                 end = time.perf_counter_ns()
                 times[key].append((end - start) / (steps_per_round * 1e6))
                 round_windows.append((r, key, start, end))
+
+    # Post-timing verification (completely outside timed and telemetry regions)
     validate_recorder(round_windows, times, steps=steps_per_round, reverse_start=reverse_start)
-    round_tel, by_round, _ = summarize_telemetry(round_windows, capture.samples, steps=steps_per_round)
+    expected_projs = 3 * total_steps
+    final_eval = {}
+    moments = {}
+    dispatch_stats = {}
+    for key, model in models.items():
+        if cursors[key] != total_steps:
+            raise RuntimeError(f'{case_name}.{key}: cursor {cursors[key]} != {total_steps}')
+        moments[key] = _check_moments(model, opts[key], total_steps)
+        final_eval[key] = _eval_common(eval_ref, model, eval_x, eval_y)
+        if not (0 <= final_eval[key] < initial_eval):
+            raise RuntimeError(f'{case_name}.{key}: eval MSE did not improve ({initial_eval} -> {final_eval[key]})')
+        st = model.dispatch_stats()
+        dispatch_stats[key] = st
+        if key == 'control' and baseline_is_stock:
+            if st['stock_calls'] != expected_projs or st['adapter_calls'] != 0:
+                raise RuntimeError(f'{case_name}.stock: unexpected dispatch stats {st}')
+        else:
+            if st['adapter_calls'] != expected_projs or st['stock_calls'] != 0 or st['fallback_counts']:
+                raise RuntimeError(f'{case_name}.{key}: unexpected dispatch stats {st}')
+
+    rel_eval_gap = abs(final_eval['candidate'] - final_eval['control']) / max(final_eval['control'], 1e-12)
+    if rel_eval_gap > MAX_LOSS_GAP:
+        raise RuntimeError(f'{case_name}: post-timing eval MSE gap {rel_eval_gap} > {MAX_LOSS_GAP}')
+
+    exact_final_match = None
+    if not baseline_is_stock:
+        for (name, pc), (_, pk) in zip(
+            models['control'].named_parameters(), models['candidate'].named_parameters(), strict=True
+        ):
+            if not torch.equal(pc.detach(), pk.detach()) or not torch.equal(pc.grad, pk.grad):
+                raise RuntimeError(f'{case_name}: timed control vs candidate param/grad mismatch: {name}')
+            sc, sk = opts['control'].state[pc], opts['candidate'].state[pk]
+            for s_key in ('step', 'exp_avg', 'exp_avg_sq'):
+                if not torch.equal(sc[s_key], sk[s_key]):
+                    raise RuntimeError(f'{case_name}: timed control vs candidate AdamW[{s_key}] mismatch: {name}')
+        exact_final_match = True
+
+    round_tel, by_round, raw_out = summarize_telemetry(round_windows, capture.samples, steps=steps_per_round)
     cm = clock_matched_summary(times, by_round)
     os_ = summarize_order_effects(times, by_round=by_round)
     medians = {k: median(times[k]) for k in ('control', 'candidate')}
@@ -467,6 +528,12 @@ def benchmark_pair(case_name, cfg, base_factory, cand_factory, steps_per_round,
         'steps_per_round': steps_per_round,
         'total_updates': total_steps,
         'start_order': 'candidate_first' if reverse_start else 'control_first',
+        'initial_eval_mse': initial_eval,
+        'final_eval_mse': final_eval,
+        'relative_eval_mse_gap': rel_eval_gap,
+        'control_candidate_exact_final_state_match': exact_final_match,
+        'dispatch_stats': dispatch_stats,
+        'nonzero_second_moments': moments,
         'round_ms': times,
         'median_ms': medians,
         'distribution_ms': {k: _distribution(times[k]) for k in ('control', 'candidate')},
@@ -476,12 +543,14 @@ def benchmark_pair(case_name, cfg, base_factory, cand_factory, steps_per_round,
         'wins': sum(c < b for b, c in zip(times['control'], times['candidate'], strict=True)),
         'order_stratified': os_,
         'clock_matched': cm,
+        'hwmon_device': capture.device_info,
         'sampler_health': capture.health(),
         'round_telemetry': round_tel,
+        'raw_samples': raw_out,
     }
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('variant', nargs='?', default='reg8x8', choices=CANDIDATES)
     parser.add_argument('--cases', nargs='+', choices=list(CASES), default=list(CASES))
@@ -489,15 +558,26 @@ def main():
                         help=f'updates per timed round for performance pass (default: {STEPS})')
     parser.add_argument('--sample-interval-ms', type=float, default=5.0)
     parser.add_argument('--reverse-start', action='store_true')
-    parser.add_argument('--validate-only', action='store_true',
-                        help='run numerical/checkpoint/memory/fallback validation only')
-    parser.add_argument('--benchmark-only', action='store_true',
-                        help='run clean timed stock-vs-candidate and control-vs-candidate pairs only')
-    args = parser.parse_args()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--validate-only', action='store_true',
+                      help='run numerical/checkpoint/memory/fallback validation only')
+    mode.add_argument('--benchmark-only', action='store_true',
+                      help='run clean timed stock-vs-candidate and control-vs-candidate pairs only')
+    args = parser.parse_args(argv)
+    if args.steps_per_round <= 0:
+        parser.error('--steps-per-round must be positive')
+    if not math.isfinite(args.sample_interval_ms) or args.sample_interval_ms <= 0:
+        parser.error('--sample-interval-ms must be finite and positive')
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
     props = torch.cuda.get_device_properties(0)
     if not torch.version.hip or '6700S' not in props.name:
-        parser.error('expected RX 6700S on ROCm')
+        raise SystemExit('expected RX 6700S on ROCm')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
+    ac_online_start = read_ac_online()
     cand_flags = CANDIDATES[args.variant]
 
     with tempfile.TemporaryDirectory() as directory:
@@ -533,10 +613,12 @@ def main():
                     'stock_vs_candidate': benchmark_pair(
                         case_name, cfg, stock_f, cand_f, args.steps_per_round,
                         args.sample_interval_ms / 1000.0, args.reverse_start,
+                        baseline_is_stock=True,
                     ),
                     'control_vs_candidate': benchmark_pair(
                         case_name, cfg, ctrl_f, cand_f, args.steps_per_round,
                         args.sample_interval_ms / 1000.0, args.reverse_start,
+                        baseline_is_stock=False,
                     ),
                 })
 
@@ -546,6 +628,8 @@ def main():
             'gpu': props.name,
             'arch': props.gcnArchName,
             'profile': profile_path.read_text().strip() if profile_path.exists() else None,
+            'ac_online_start': ac_online_start,
+            'ac_online_end': read_ac_online(),
             'provenance': _provenance(),
             'variant': args.variant,
             'candidate_flags': list(cand_flags),

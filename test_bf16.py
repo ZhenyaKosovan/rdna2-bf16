@@ -99,11 +99,38 @@ class BF16TrainingTests(unittest.TestCase):
         self.assertEqual(layer_auto.stock_calls, 1)
         self.assertEqual(dict(layer_auto.fallback_counts), {"unaligned_tile_dim": 1})
 
-        # Strict mode rejects unsupported shape explicitly
+        # Strict mode succeeds on supported shape and rejects unsupported shape
         layer_strict = DispatchLinear(64, 128, bias=False, policy="strict", device="cuda")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            y_strict = layer_strict(x_ok)
+        self.assertEqual(y_strict.dtype, torch.bfloat16)
+        self.assertEqual(layer_strict.adapter_calls, 1)
         with self.assertRaises(ValueError):
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 layer_strict(x_bad)
+
+        # FP16 autocast falls back in auto mode (and rejects in strict mode) even for BF16 inputs
+        with torch.autocast("cuda", dtype=torch.float16):
+            y_fp16 = layer_auto(x_ok.float())
+            with self.assertRaises(ValueError):
+                layer_strict(x_ok)
+        self.assertEqual(y_fp16.dtype, torch.float16)
+        self.assertEqual(layer_auto.fallback_counts["unsupported_autocast_dtype"], 1)
+
+        # Misaligned contiguous BF16 buffer, rank-3, FP32 without autocast, lazy negation, CPU
+        layer_bf = DispatchLinear(64, 128, bias=False, policy="auto", device="cuda").bfloat16()
+        shifted = x_ok.new_zeros(4097)[1:].view(64, 64)
+        layer_bf(shifted)
+        self.assertEqual(layer_bf.fallback_counts["misaligned_buffer"], 1)
+        layer_bf(x_ok.view(2, 32, 64))
+        self.assertEqual(layer_bf.fallback_counts["unsupported_shape"], 1)
+        lazy_neg = torch._neg_view(x_ok)
+        self.assertTrue(lazy_neg.is_neg())
+        self.assertEqual(layer_bf.unsupported_reason(lazy_neg), "unsupported_layout")
+        layer_bf(lazy_neg)
+        self.assertEqual(layer_bf.fallback_counts["unsupported_layout"], 1)
+        self.assertEqual(layer_auto.unsupported_reason(x_ok.float()), "unsupported_dtype")
+        self.assertEqual(layer_auto.unsupported_reason(x_ok.cpu()), "unsupported_device")
 
         # Stock mode never invokes adapter
         layer_stock = DispatchLinear(64, 128, bias=False, policy="stock", device="cuda")
@@ -120,6 +147,7 @@ class BF16TrainingTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 layer_err(x_ok)
+        self.assertEqual(layer_err.adapter_calls, 0)
         self.assertEqual(layer_err.stock_calls, 0)
 
         # Checkpoint keys match stock nn.Linear strictly

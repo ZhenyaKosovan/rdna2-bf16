@@ -148,29 +148,53 @@ class _TiledLinear(torch.autograd.Function):
         return dx, dw, db, None
 
 
-def _training_linear(x, weight, bias, backward_impl, dtype):
-    if backward_impl not in ("copy", "direct"):
-        raise ValueError("backward_impl must be 'copy' or 'direct'")
+@cache
+def _device_supported(device_index):
+    if not torch.version.hip or not torch.cuda.is_available():
+        return False
+    gpu = torch.cuda.get_device_properties(device_index)
+    return "6700S" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx1030"
+
+
+def _training_unsupported_reason(x, weight, bias, dtype):
+    """Return a short reason string if operands violate the tiled training contract."""
+    if not torch.version.hip or not x.is_cuda or x.device.index != torch.cuda.current_device():
+        return "unsupported_device"
+    if not _device_supported(x.device.index):
+        return "unsupported_device"
     if x.ndim != 2 or weight.ndim != 2 or x.size(1) != weight.size(1):
-        raise ValueError("expected X[M,K] and W[N,K]")
+        return "unsupported_shape"
     m, k = x.shape
     n = weight.size(0)
     if bias is not None and bias.shape != (n,):
-        raise ValueError("expected bias[N]")
+        return "unsupported_shape"
     if min(m, n, k) <= 0 or m % 64 or n % 64 or k % 64:
-        raise ValueError("training requires M, N and K to be positive multiples of 64")
+        return "unaligned_tile_dim"
     if max(m, n, k) > 65535 * 64 or max(m * n, m * k, n * k) > 2**31 - 1:
-        raise ValueError("oversized matrix")
-    if not torch.version.hip or not x.is_cuda or x.device.index != torch.cuda.current_device():
-        raise ValueError("expected the current ROCm device")
-    amp = torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == dtype
+        return "oversized_matrix"
+    autocast_on = torch.is_autocast_enabled("cuda")
+    if autocast_on and torch.get_autocast_dtype("cuda") != dtype:
+        return "unsupported_autocast_dtype"
+    amp = autocast_on and torch.get_autocast_dtype("cuda") == dtype
     for t in (x, weight, bias):
         if t is None:
             continue
         if t.layout != torch.strided or t.device != x.device or t.is_neg():
-            raise ValueError("expected strided tensors on the same GPU without lazy negation")
+            return "unsupported_layout"
         if t.dtype != dtype and not (amp and t.dtype == torch.float32):
-            raise ValueError(f"expected {dtype} inputs or FP32 with matching autocast")
+            return "unsupported_dtype"
+    for t in (x, weight):
+        if t.dtype == dtype and t.is_contiguous() and t.data_ptr() % 16:
+            return "misaligned_buffer"
+    return None
+
+
+def _training_linear(x, weight, bias, backward_impl, dtype):
+    if backward_impl not in ("copy", "direct"):
+        raise ValueError("backward_impl must be 'copy' or 'direct'")
+    reason = _training_unsupported_reason(x, weight, bias, dtype)
+    if reason is not None:
+        raise ValueError(f"unsupported {dtype} training operands: {reason}")
     # Cast outside the Function so autograd restores FP32 master gradients in AMP.
     b = None if bias is None else bias.to(dtype).contiguous()
     return _TiledLinear.apply(x.to(dtype).contiguous(), weight.to(dtype).contiguous(), b, backward_impl)
@@ -190,14 +214,6 @@ class BF16Linear(torch.nn.Linear):
 
     def forward(self, input):
         return bf16_linear(input, self.weight, self.bias, backward_impl=self.backward_impl)
-
-
-@cache
-def _device_supported(device_index):
-    if not torch.version.hip or not torch.cuda.is_available():
-        return False
-    gpu = torch.cuda.get_device_properties(device_index)
-    return "6700S" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx1030"
 
 
 class DispatchLinear(torch.nn.Linear):
@@ -227,46 +243,24 @@ class DispatchLinear(torch.nn.Linear):
         self.fallback_counts.clear()
 
     def unsupported_reason(self, x):
-        if not torch.version.hip or not x.is_cuda or x.device.index != torch.cuda.current_device():
-            return "unsupported_device"
-        if not _device_supported(x.device.index):
-            return "unsupported_device"
-        if x.ndim != 2 or self.weight.ndim != 2 or x.size(1) != self.weight.size(1):
-            return "unsupported_shape"
-        m, k = x.shape
-        n = self.weight.size(0)
-        if self.bias is not None and self.bias.shape != (n,):
-            return "unsupported_shape"
-        if min(m, n, k) <= 0 or m % 64 or n % 64 or k % 64:
-            return "unaligned_tile_dim"
-        if max(m, n, k) > 65535 * 64 or max(m * n, m * k, n * k) > 2**31 - 1:
-            return "oversized_matrix"
-        amp = torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.bfloat16
-        for t in (x, self.weight, self.bias):
-            if t is None:
-                continue
-            if t.layout != torch.strided or t.device != x.device or t.is_neg():
-                return "unsupported_layout"
-            if t.dtype != torch.bfloat16 and not (amp and t.dtype == torch.float32):
-                return "unsupported_dtype"
-        for t in (x, self.weight):
-            if t.dtype == torch.bfloat16 and t.is_contiguous() and t.data_ptr() % 16:
-                return "misaligned_buffer"
-        return None
+        return _training_unsupported_reason(x, self.weight, self.bias, torch.bfloat16)
 
     def forward(self, input):
         if self.policy == "stock":
+            out = F.linear(input, self.weight, self.bias)
             self.stock_calls += 1
-            return F.linear(input, self.weight, self.bias)
+            return out
         reason = self.unsupported_reason(input)
         if reason is not None:
             if self.policy == "strict":
                 raise ValueError(f"DispatchLinear strict rejection: {reason}")
+            out = F.linear(input, self.weight, self.bias)
             self.fallback_counts[reason] += 1
             self.stock_calls += 1
-            return F.linear(input, self.weight, self.bias)
+            return out
+        out = self.adapter(input, self.weight, self.bias, backward_impl=self.backward_impl)
         self.adapter_calls += 1
-        return self.adapter(input, self.weight, self.bias, backward_impl=self.backward_impl)
+        return out
 
 
 def fp16_linear(x, weight, bias=None, *, backward_impl="direct"):
