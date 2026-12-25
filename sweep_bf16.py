@@ -396,7 +396,7 @@ def _provenance():
     sources = {}
     for name in ('linear.hip', 'rdna2.py', 'rdna2_ops.py', 'train_bf16.py', 'profile_bf16.py',
                  'profile_report.py', 'sweep_bf16.py', 'confirm_bf16.py',
-                 'train_gated_bf16.py', 'autoresearch.sh'):
+                 'train_gated_bf16.py', 'train_transformer_bf16.py', 'autoresearch.sh'):
         path = ROOT / name
         if path.exists():
             sources[name] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -411,7 +411,8 @@ def _provenance():
     }
 
 
-def compare(candidate_layer, batch, sample_interval_s, *, baseline_layer=BF16Linear,
+def compare(candidate_layer, batch, sample_interval_s, *,
+            baseline_layer=partial(BF16Linear, kernel='control'),
             telemetry_enabled=True, reverse_start=False, steps_per_round=STEPS):
     torch.manual_seed(SEED)
     x = torch.randn(batch, 1024, device='cuda')
@@ -552,13 +553,14 @@ def main():
     with ExitStack() as stack:
         cand_dir = stack.enter_context(tempfile.TemporaryDirectory())
         candidate, candidate_lib = build(cand_dir, candidate_flags, module_name='rdna2_candidate')
+        candidate_layer = partial(candidate.BF16Linear, kernel='control')
         if args.baseline == 'control':
-            baseline_layer = BF16Linear
+            baseline_layer = partial(BF16Linear, kernel='control')
             baseline_lib = ROOT / 'linear.so'
         else:
             base_dir = stack.enter_context(tempfile.TemporaryDirectory())
             baseline_mod, baseline_lib = build(base_dir, baseline_flags, module_name='rdna2_baseline')
-            baseline_layer = baseline_mod.BF16Linear
+            baseline_layer = partial(baseline_mod.BF16Linear, kernel='control')
         ctrl_isa = isa(baseline_lib, expected_config=EXPECTED_CONFIG[args.baseline])
         cand_isa = isa(candidate_lib, expected_config=EXPECTED_CONFIG[args.variant])
         validate_isa_resources(ctrl_isa, EXPECTED_CONFIG[args.baseline])
@@ -576,7 +578,7 @@ def main():
         result['isa'] = isa_info
         for batch in args.batch:
             result['runs'].append(compare(
-                candidate.BF16Linear,
+                candidate_layer,
                 batch,
                 args.sample_interval_ms / 1000.0,
                 baseline_layer=baseline_layer,

@@ -18,7 +18,9 @@ import torch.nn.functional as F
 
 from profile_bf16 import sample_hwmon
 from profile_report import isa, validate_isa_resources
-from rdna2 import DispatchLinear, bf16_linear as control_bf16_linear
+from rdna2 import DispatchLinear, bf16_linear as _root_bf16_linear
+
+control_bf16_linear = partial(_root_bf16_linear, kernel='control')
 from sweep_bf16 import (CANDIDATES, EXPECTED_CONFIG, ROOT, _distribution,
                         _provenance, build, clock_matched_summary, read_ac_online,
                         summarize_order_effects, summarize_telemetry,
@@ -587,12 +589,13 @@ def main(argv=None):
         validate_isa_resources(ctrl_isa, EXPECTED_CONFIG['control'])
         validate_isa_resources(cand_isa, EXPECTED_CONFIG[args.variant])
 
+        cand_adapter = partial(cand_mod.bf16_linear, kernel='control')
         validations = []
         benchmarks = []
         for case_name in args.cases:
             cfg = CASES[case_name]
             if not args.benchmark_only:
-                validations.append(validate_case(case_name, cfg, cand_mod.bf16_linear))
+                validations.append(validate_case(case_name, cfg, cand_adapter))
             if not args.validate_only and cfg['supported']:
                 w, h = cfg['width'], cfg['hidden']
                 stock_f = lambda w=w, h=h: GatedBlock(
@@ -605,7 +608,7 @@ def main(argv=None):
                 )
                 cand_f = lambda w=w, h=h: GatedBlock(
                     w, h, lambda i, o, bias=False: DispatchLinear(
-                        i, o, bias=bias, policy='auto', adapter=cand_mod.bf16_linear, device='cuda'
+                        i, o, bias=bias, policy='auto', adapter=cand_adapter, device='cuda'
                     )
                 )
                 benchmarks.append({

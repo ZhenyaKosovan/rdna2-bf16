@@ -17,6 +17,7 @@ BF16_KERNELS = {
     "control": "linear.so",
     "reg8x8": "linear_reg8x8.so",
 }
+DEFAULT_BF16_KERNEL = "reg8x8"
 
 _MODULE_DIR = Path(__file__).resolve().parent
 _BINDING_IDS: dict[str, str] = {}
@@ -273,12 +274,15 @@ def _training_linear(x, weight, bias, backward_impl, dtype, library_name="linear
     return y2 if len(lead_shape) == 1 else y2.reshape(*lead_shape, weight.shape[0])
 
 
-def bf16_linear(x, weight, bias=None, *, backward_impl="direct", kernel="control"):
+def bf16_linear(x, weight, bias=None, *, backward_impl="direct", kernel=None):
     """BF16 linear with first-order gradients.
 
     Accepts X[..., K] (ndim >= 2) with flattened M = prod(X.shape[:-1]), N, and K
-    positive multiples of 64. kernel selects 'control' (4x4 default) or 'reg8x8'.
+    positive multiples of 64. Defaults to DEFAULT_BF16_KERNEL ('reg8x8'); pass
+    kernel='control' for the 4x4 baseline.
     """
+    if kernel is None:
+        kernel = DEFAULT_BF16_KERNEL
     if kernel not in BF16_KERNELS:
         raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
     return _training_linear(
@@ -289,8 +293,10 @@ def bf16_linear(x, weight, bias=None, *, backward_impl="direct", kernel="control
 class BF16Linear(torch.nn.Linear):
     """Train under BF16 autocast with standard nn.Linear parameters."""
 
-    def __init__(self, *args, backward_impl="direct", kernel="control", **kwargs):
+    def __init__(self, *args, backward_impl="direct", kernel=None, **kwargs):
         super().__init__(*args, **kwargs)
+        if kernel is None:
+            kernel = DEFAULT_BF16_KERNEL
         if kernel not in BF16_KERNELS:
             raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
         self.backward_impl = backward_impl
@@ -302,8 +308,10 @@ class BF16Linear(torch.nn.Linear):
         )
 
 
-def _init_dispatch_attrs(module, *, policy="auto", kernel="control", adapter=None,
+def _init_dispatch_attrs(module, *, policy="auto", kernel=None, adapter=None,
                          backward_impl="direct", tail_mode="fallback"):
+    if kernel is None:
+        kernel = DEFAULT_BF16_KERNEL
     if policy not in ("stock", "strict", "auto"):
         raise ValueError("policy must be 'stock', 'strict', or 'auto'")
     if kernel not in BF16_KERNELS:
@@ -335,7 +343,7 @@ class DispatchLinear(torch.nn.Linear):
     zero-padded along flattened M to the next multiple of 64 and sliced back.
     """
 
-    def __init__(self, *args, policy="auto", kernel="control", adapter=None,
+    def __init__(self, *args, policy="auto", kernel=None, adapter=None,
                  backward_impl="direct", tail_mode="fallback", **kwargs):
         super().__init__(*args, **kwargs)
         _init_dispatch_attrs(
@@ -463,7 +471,7 @@ def _is_plain_linear(mod):
     return True
 
 
-def replace_linear(model, *, kernel="reg8x8", policy="auto", backward_impl="direct",
+def replace_linear(model, *, kernel=None, policy="auto", backward_impl="direct",
                    tail_mode="fallback", skip_names=()):
     """Promote exact torch.nn.Linear modules in-place to DispatchLinear.
 
@@ -477,6 +485,8 @@ def replace_linear(model, *, kernel="reg8x8", policy="auto", backward_impl="dire
     """
     if isinstance(skip_names, (str, bytes)):
         raise TypeError("skip_names must be an iterable of qualified names, not a bare string")
+    if kernel is None:
+        kernel = DEFAULT_BF16_KERNEL
     if policy not in ("stock", "strict", "auto"):
         raise ValueError("policy must be 'stock', 'strict', or 'auto'")
     if kernel not in BF16_KERNELS:

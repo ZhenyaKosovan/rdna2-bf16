@@ -1,6 +1,7 @@
 """Compile an isolated candidate library, inspect its ISA, and verify exact correctness."""
 
 import argparse
+from functools import partial
 import json
 import sys
 import tempfile
@@ -45,7 +46,7 @@ def verify_exact_vs_control(cand_mod):
                     x = x_base.detach().clone().requires_grad_(need_x)
                     w = w_base.detach().clone().requires_grad_(need_w)
                     b = b_base.detach().clone().requires_grad_(use_bias) if use_bias else None
-                    y = mod.bf16_linear(x, w, b, backward_impl=impl)
+                    y = mod.bf16_linear(x, w, b, backward_impl=impl, kernel='control')
                     leaves = tuple(t for t in (x, w, b) if t is not None and t.requires_grad)
                     grads = torch.autograd.grad(y, leaves, dy)
                     return y, grads
@@ -77,8 +78,8 @@ def verify_exact_training_state_vs_control(cand_mod, steps=10, batch=256):
     """Verify exact parameter, gradient, and AdamW state equality after BF16 training."""
     torch.manual_seed(SEED)
     x = torch.randn(batch, 1024, device='cuda')
-    ctrl = autoencoder(control_mod.BF16Linear)
-    cand = autoencoder(cand_mod.BF16Linear)
+    ctrl = autoencoder(partial(control_mod.BF16Linear, kernel='control'))
+    cand = autoencoder(partial(cand_mod.BF16Linear, kernel='control'))
     cand.load_state_dict(ctrl.state_dict())
     opt_ctrl = torch.optim.AdamW(ctrl.parameters(), lr=LR, eps=EPS)
     opt_cand = torch.optim.AdamW(cand.parameters(), lr=LR, eps=EPS)
@@ -104,6 +105,7 @@ def run_existing_suites_against(cand_mod):
     import test_linear
 
     orig_rdna2 = sys.modules.get('rdna2')
+    orig_default = cand_mod.DEFAULT_BF16_KERNEL
     orig_bf16_linear = test_bf16.bf16_linear
     orig_BF16Linear = test_bf16.BF16Linear
     orig_DispatchLinear = test_bf16.DispatchLinear
@@ -113,6 +115,8 @@ def run_existing_suites_against(cand_mod):
     orig_linear = test_linear.linear
     orig_fp16_linear = test_linear.fp16_linear
     try:
+        # Isolated candidate directory builds only local linear.so; point its default there.
+        cand_mod.DEFAULT_BF16_KERNEL = 'control'
         sys.modules['rdna2'] = cand_mod
         test_bf16.bf16_linear = cand_mod.bf16_linear
         test_bf16.BF16Linear = cand_mod.BF16Linear
@@ -134,6 +138,7 @@ def run_existing_suites_against(cand_mod):
             raise SystemExit(1)
         return res.testsRun
     finally:
+        cand_mod.DEFAULT_BF16_KERNEL = orig_default
         if orig_rdna2 is not None:
             sys.modules['rdna2'] = orig_rdna2
         test_bf16.bf16_linear = orig_bf16_linear

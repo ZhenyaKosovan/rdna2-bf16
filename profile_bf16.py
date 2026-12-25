@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import json
 from contextlib import contextmanager
+from functools import partial
 import math
 from pathlib import Path
 from statistics import median
@@ -12,6 +13,7 @@ from time import perf_counter_ns
 
 import torch
 
+from rdna2 import BF16_KERNELS, DEFAULT_BF16_KERNEL
 from train_bf16 import (BATCH, EPS, LR, ROUNDS, SEED, STEPS, WARMUP, BF16Linear,
                         autoencoder, forward, time_backward, train_step)
 
@@ -217,12 +219,14 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--copies", action="store_true", help="CPU operator counts instead of ROCtx ranges")
     mode.add_argument("--telemetry", action="store_true", help="sample Radeon hwmon, no profiler")
+    p.add_argument("--kernel", choices=sorted(BF16_KERNELS), default=DEFAULT_BF16_KERNEL,
+                   help=f"BF16 HIP kernel to profile (default: {DEFAULT_BF16_KERNEL})")
     args = p.parse_args()
     if not torch.version.hip or '6700S' not in torch.cuda.get_device_name(0):
         p.error('requires RX 6700S on ROCm')
     torch.manual_seed(SEED)
     x = torch.randn(BATCH, 1024, device='cuda')
-    stock, adapter = autoencoder(), autoencoder(BF16Linear)
+    stock, adapter = autoencoder(), autoencoder(partial(BF16Linear, kernel=args.kernel))
     adapter.load_state_dict(stock.state_dict())
     models = {name: (model, torch.optim.AdamW(model.parameters(), lr=LR, eps=EPS))
               for name, model in [('stock', stock), ('adapter', adapter)]}

@@ -7,6 +7,7 @@ torch.compile(backend='inductor') on the RX 6700S.
 """
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -19,8 +20,8 @@ import torch.nn.functional as F
 
 from confirm_bf16 import build_schedule, measure_balanced, validate_three_backend_recorder
 from profile_bf16 import sample_hwmon
-from rdna2 import dispatch_summary, replace_linear, reset_dispatch_stats
-from sweep_bf16 import _distribution, _provenance, read_ac_online, summarize_telemetry
+from rdna2 import BF16_KERNELS, dispatch_summary, replace_linear, reset_dispatch_stats
+from sweep_bf16 import ROOT, _distribution, _provenance, read_ac_online, summarize_telemetry
 from train_bf16 import EPS, LR, MAX_LOSS_GAP, ROUNDS, SEED, STEPS, WARMUP
 
 VOCAB = 4096
@@ -234,7 +235,6 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
         backends[key] = {
             'updates': total_steps,
             'final_eval_loss': final_eval,
-            'final_eval_ppl': math.exp(min(final_eval, 20.0)),
             'step_ms': step_ms[key],
             'median_step_ms': med_ms,
             'tokens_per_sec': tokens_per_step / (med_ms / 1000.0),
@@ -245,7 +245,7 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
             'memory': memory['reg8x8' if key == 'candidate' else key],
         }
 
-    # Check stock MSE/CE gap <= 2% AND exact control == candidate final state!
+    # Check stock CE gap <= 2% AND exact control == candidate final params, grads & AdamW moments!
     stock_loss = backends['stock']['final_eval_loss']
     rel_gaps = {}
     for key in ('control', 'candidate'):
@@ -254,24 +254,28 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
             raise RuntimeError(f'{key}: final eval loss gap vs stock {gap} > {MAX_LOSS_GAP}')
         rel_gaps[key] = gap
 
-    exact_ctrl_cand = True
+    seen_params = set()
     for (name, pc), (_, pk) in zip(
         models['control'].named_parameters(), models['candidate'].named_parameters(), strict=True
     ):
+        if id(pc) in seen_params:
+            continue
+        seen_params.add(id(pc))
         if not torch.equal(pc.detach(), pk.detach()) or not torch.equal(pc.grad, pk.grad):
-            exact_ctrl_cand = False
-            break
-    if not exact_ctrl_cand:
-        raise RuntimeError('eager Transformer: control vs reg8x8 final parameters/grads differed')
+            raise RuntimeError(f'eager Transformer: control vs reg8x8 param/grad mismatch: {name}')
+        sc, sk = opts['control'].state[pc], opts['candidate'].state[pk]
+        for s_key in ('step', 'exp_avg', 'exp_avg_sq'):
+            if not torch.equal(sc[s_key], sk[s_key]):
+                raise RuntimeError(f'eager Transformer: control vs reg8x8 AdamW[{s_key}] mismatch: {name}')
 
-    round_tel, _, raw_out = summarize_telemetry(round_windows, capture.samples)
+    round_tel, _, _ = summarize_telemetry(round_windows, capture.samples)
     return {
+        'schedule': [list(p) for p in schedule],
         'initial_eval_loss': initial_eval,
-        'initial_eval_ppl': math.exp(min(initial_eval, 20.0)),
         'tokens_per_step': tokens_per_step,
         'linear_layers_converted': N_LAYERS * 7 + 1,
         'tied_weight_preserved': True,
-        'control_candidate_exact_final_match': exact_ctrl_cand,
+        'control_candidate_exact_final_state_match': True,
         'relative_eval_loss_gap_vs_stock': rel_gaps,
         'speedup_vs_stock': {
             k: backends['stock']['median_step_ms'] / backends[k]['median_step_ms']
@@ -281,6 +285,7 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
             1 - backends['candidate']['median_step_ms'] / backends['control']['median_step_ms']
         ),
         'backends': backends,
+        'hwmon_device': capture.device_info,
         'sampler_health': capture.health(),
         'round_telemetry': round_tel,
     }
@@ -423,6 +428,7 @@ def main():
     if not torch.version.hip or '6700S' not in props.name:
         parser.error('expected RX 6700S on ROCm')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
+    profile_start = profile_path.read_text().strip() if profile_path.exists() else None
     ac_start = read_ac_online()
 
     torch.manual_seed(SEED)
@@ -437,17 +443,30 @@ def main():
     compiled = None if args.skip_compile else run_compiled_pair(init_state, train_x, train_y, eval_x, eval_y)
     irregular = run_irregular_seq_check(init_state)
 
+    lib_hashes = {
+        k: hashlib.sha256((ROOT / fname).read_bytes()).hexdigest()
+        for k, fname in BF16_KERNELS.items()
+        if (ROOT / fname).exists()
+    }
     result = {
         'precision': 'bf16',
         'workload': 'tiny_llama_6L_512d_1536ff_4096v',
         'n_params': n_params,
+        'seed': SEED,
         'batch': BATCH,
         'seq_len': SEQ_LEN,
+        'warmup': WARMUP,
+        'rounds': ROUNDS,
+        'steps_per_round': STEPS,
+        'adamw': {'lr': LR, 'eps': EPS},
         'gpu': props.name,
         'arch': props.gcnArchName,
-        'profile': profile_path.read_text().strip() if profile_path.exists() else None,
+        'profile': profile_start,
+        'profile_start': profile_start,
+        'profile_end': profile_path.read_text().strip() if profile_path.exists() else None,
         'ac_online_start': ac_start,
         'ac_online_end': read_ac_online(),
+        'library_sha256': lib_hashes,
         'provenance': _provenance(),
         'start_perm': args.start_perm,
         'eager': eager,

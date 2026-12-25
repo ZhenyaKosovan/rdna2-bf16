@@ -113,8 +113,8 @@ def main():
         batch = torch.randn(BATCH, 1024, device='cuda')
         models = {
             'stock': autoencoder(),
-            'control': autoencoder(BF16Linear),
-            'candidate': autoencoder(cand_mod.BF16Linear),
+            'control': autoencoder(partial(BF16Linear, kernel='control')),
+            'candidate': autoencoder(partial(cand_mod.BF16Linear, kernel='control')),
         }
         init_state = models['stock'].state_dict()
         models['control'].load_state_dict(init_state)

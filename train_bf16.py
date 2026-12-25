@@ -11,7 +11,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from rdna2 import BF16_KERNELS, BF16Linear
+from rdna2 import BF16_KERNELS, DEFAULT_BF16_KERNEL, BF16Linear
 
 SEED, BATCH = 1769, 1024
 WARMUP, ROUNDS, STEPS = 5, 8, 5
@@ -147,8 +147,8 @@ def validate_update(model, optimizer, initial, final, *, expected_steps=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stock-only", action="store_true", help="run the BF16 control alone")
-    parser.add_argument("--kernel", choices=sorted(BF16_KERNELS), default="control",
-                        help="BF16 HIP training kernel (default: control)")
+    parser.add_argument("--kernel", choices=sorted(BF16_KERNELS), default=DEFAULT_BF16_KERNEL,
+                        help=f"BF16 HIP training kernel (default: {DEFAULT_BF16_KERNEL})")
     args = parser.parse_args()
     if not torch.version.hip or not torch.cuda.is_available():
         parser.error("requires ROCm PyTorch and a visible GPU")
