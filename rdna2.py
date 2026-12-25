@@ -1,10 +1,12 @@
 """RX 6700S BF16 inference and tiled training adapters. See linear.hip."""
 
+from collections import Counter
 import ctypes as ct
 from functools import cache
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
 
 
 @cache
@@ -188,6 +190,83 @@ class BF16Linear(torch.nn.Linear):
 
     def forward(self, input):
         return bf16_linear(input, self.weight, self.bias, backward_impl=self.backward_impl)
+
+
+@cache
+def _device_supported(device_index):
+    if not torch.version.hip or not torch.cuda.is_available():
+        return False
+    gpu = torch.cuda.get_device_properties(device_index)
+    return "6700S" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx1030"
+
+
+class DispatchLinear(torch.nn.Linear):
+    """Model-level BF16 dispatch policy with explicit fallback accounting.
+
+    Keeps standard nn.Linear parameters (weight, bias) so checkpoints stay
+    strictly compatible with torch.nn.Linear. Never catches HIP runtime errors;
+    fallback applies only to pre-checked unsupported inputs in 'auto' mode.
+    """
+
+    def __init__(self, *args, policy="auto", adapter=bf16_linear, backward_impl="direct", **kwargs):
+        super().__init__(*args, **kwargs)
+        if policy not in ("stock", "strict", "auto"):
+            raise ValueError("policy must be 'stock', 'strict', or 'auto'")
+        if backward_impl not in ("copy", "direct"):
+            raise ValueError("backward_impl must be 'copy' or 'direct'")
+        self.policy = policy
+        self.adapter = adapter
+        self.backward_impl = backward_impl
+        self.adapter_calls = 0
+        self.stock_calls = 0
+        self.fallback_counts = Counter()
+
+    def reset_stats(self):
+        self.adapter_calls = 0
+        self.stock_calls = 0
+        self.fallback_counts.clear()
+
+    def unsupported_reason(self, x):
+        if not torch.version.hip or not x.is_cuda or x.device.index != torch.cuda.current_device():
+            return "unsupported_device"
+        if not _device_supported(x.device.index):
+            return "unsupported_device"
+        if x.ndim != 2 or self.weight.ndim != 2 or x.size(1) != self.weight.size(1):
+            return "unsupported_shape"
+        m, k = x.shape
+        n = self.weight.size(0)
+        if self.bias is not None and self.bias.shape != (n,):
+            return "unsupported_shape"
+        if min(m, n, k) <= 0 or m % 64 or n % 64 or k % 64:
+            return "unaligned_tile_dim"
+        if max(m, n, k) > 65535 * 64 or max(m * n, m * k, n * k) > 2**31 - 1:
+            return "oversized_matrix"
+        amp = torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.bfloat16
+        for t in (x, self.weight, self.bias):
+            if t is None:
+                continue
+            if t.layout != torch.strided or t.device != x.device or t.is_neg():
+                return "unsupported_layout"
+            if t.dtype != torch.bfloat16 and not (amp and t.dtype == torch.float32):
+                return "unsupported_dtype"
+        for t in (x, self.weight):
+            if t.dtype == torch.bfloat16 and t.is_contiguous() and t.data_ptr() % 16:
+                return "misaligned_buffer"
+        return None
+
+    def forward(self, input):
+        if self.policy == "stock":
+            self.stock_calls += 1
+            return F.linear(input, self.weight, self.bias)
+        reason = self.unsupported_reason(input)
+        if reason is not None:
+            if self.policy == "strict":
+                raise ValueError(f"DispatchLinear strict rejection: {reason}")
+            self.fallback_counts[reason] += 1
+            self.stock_calls += 1
+            return F.linear(input, self.weight, self.bias)
+        self.adapter_calls += 1
+        return self.adapter(input, self.weight, self.bias, backward_impl=self.backward_impl)
 
 
 def fp16_linear(x, weight, bias=None, *, backward_impl="direct"):

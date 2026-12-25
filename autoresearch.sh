@@ -23,5 +23,7 @@ case ${1:-} in
         "${run[@]}" profile_report.py "$trace"
         exit ;;
     sweep) shift; exec "${run[@]}" sweep_bf16.py "$@" ;;
+    confirm) shift; exec "${run[@]}" confirm_bf16.py "$@" ;;
+    gated) shift; exec "${run[@]}" train_gated_bf16.py "$@" ;;
 esac
 exec "${run[@]}" benchmark.py "$@"

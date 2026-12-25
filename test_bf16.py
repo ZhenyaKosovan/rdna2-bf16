@@ -4,7 +4,7 @@ import unittest
 
 import torch
 
-from rdna2 import BF16Linear, bf16_linear
+from rdna2 import BF16Linear, DispatchLinear, bf16_linear
 
 
 class BF16TrainingTests(unittest.TestCase):
@@ -83,3 +83,46 @@ class BF16TrainingTests(unittest.TestCase):
             bf16_linear(x, x, x[0, :-1])
         with self.assertRaises(ValueError):
             bf16_linear(x, x, backward_impl="missing")
+
+    def test_dispatch_linear_policies_and_checkpoint_compatibility(self):
+        # Supported shape uses adapter with zero fallback in auto and strict modes
+        x_ok = torch.randn((64, 64), dtype=torch.bfloat16, device="cuda")
+        x_bad = torch.randn((60, 64), dtype=torch.bfloat16, device="cuda")
+
+        layer_auto = DispatchLinear(64, 128, bias=False, policy="auto", device="cuda")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            y_ok = layer_auto(x_ok)
+            y_bad = layer_auto(x_bad)
+        self.assertEqual(y_ok.dtype, torch.bfloat16)
+        self.assertEqual(y_bad.dtype, torch.bfloat16)
+        self.assertEqual(layer_auto.adapter_calls, 1)
+        self.assertEqual(layer_auto.stock_calls, 1)
+        self.assertEqual(dict(layer_auto.fallback_counts), {"unaligned_tile_dim": 1})
+
+        # Strict mode rejects unsupported shape explicitly
+        layer_strict = DispatchLinear(64, 128, bias=False, policy="strict", device="cuda")
+        with self.assertRaises(ValueError):
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                layer_strict(x_bad)
+
+        # Stock mode never invokes adapter
+        layer_stock = DispatchLinear(64, 128, bias=False, policy="stock", device="cuda")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            layer_stock(x_ok)
+        self.assertEqual(layer_stock.adapter_calls, 0)
+        self.assertEqual(layer_stock.stock_calls, 1)
+
+        # HIP / adapter RuntimeErrors must NEVER be caught and silently retried with stock
+        def failing_adapter(*args, **kwargs):
+            raise RuntimeError("simulated HIP launch failure")
+
+        layer_err = DispatchLinear(64, 128, bias=False, policy="auto", adapter=failing_adapter, device="cuda")
+        with self.assertRaises(RuntimeError):
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                layer_err(x_ok)
+        self.assertEqual(layer_err.stock_calls, 0)
+
+        # Checkpoint keys match stock nn.Linear strictly
+        stock_ref = torch.nn.Linear(64, 128, bias=False, device="cuda")
+        stock_ref.load_state_dict(layer_auto.state_dict(), strict=True)
+        self.assertTrue(torch.equal(stock_ref.weight, layer_auto.weight))
