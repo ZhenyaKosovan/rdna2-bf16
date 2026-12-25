@@ -25,7 +25,7 @@ SHAPES = [
     (8, 11008, 4096),
     (2048, 2048, 2048),
 ]
-DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
+DTYPES = {"bf16": torch.bfloat16}
 
 
 def stock(x, weights, out):
@@ -55,8 +55,7 @@ def check(run, out, ref):
     run(0)
     error = (out.float() - ref).norm().item() / ref.norm().item()
     # Compare against FP32 using exactly the same BF16-representable operands.
-    tolerance = {torch.bfloat16: 0.003, torch.float16: 0.001, torch.float32: 1e-5}
-    if not error <= tolerance[out.dtype]:
+    if not error <= 0.003:
         raise ValueError(f"relative L2 error {error:.6g} for {out.dtype}")
     return error
 

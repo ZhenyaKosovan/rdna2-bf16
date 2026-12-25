@@ -1,4 +1,4 @@
-"""RX 6700S linear layers: BF16 inference and tiled FP16 training. See linear.hip."""
+"""RX 6700S BF16 inference and tiled training adapters. See linear.hip."""
 
 import ctypes as ct
 from functools import cache
@@ -14,7 +14,11 @@ def _load(device, symbol="bf16_linear"):
         raise ValueError("requires RX 6700S and the gfx1030 ROCm compatibility target")
     lib = ct.CDLL(str(Path(__file__).with_name("linear.so")))
     fn = getattr(lib, symbol)
-    pointers, dims = {"bf16_linear": (3, 4), "fp16_linear": (4, 3), "fp16_backward": (5, 3)}[symbol]
+    pointers, dims = {
+        "bf16_linear": (3, 4),
+        "bf16_train_forward": (4, 3), "bf16_backward": (5, 3),
+        "fp16_linear": (4, 3), "fp16_backward": (5, 3),
+    }[symbol]
     fn.argtypes = [ct.c_void_p] * pointers + [ct.c_int] * dims + [ct.c_void_p]
     fn.restype = ct.c_int
     return fn
@@ -83,40 +87,46 @@ def linear(x, weight, *, out=None, variant="auto"):
     return out
 
 
-def _half_mm(x, weight, bias=None):
-    """Launch A @ B.T with packed FP16 operands on PyTorch's current stream."""
+_TRAIN_SYMBOLS = {
+    torch.bfloat16: ("bf16_train_forward", "bf16_backward"),
+    torch.float16: ("fp16_linear", "fp16_backward"),
+}
+
+
+def _train_mm(x, weight, bias=None):
+    """Launch A @ B.T on PyTorch's current stream."""
     m, k = x.shape
     n = weight.size(0)
     x, weight = x.contiguous(), weight.contiguous()
     if (x.data_ptr() | weight.data_ptr()) % 16:
-        raise ValueError("FP16 matrix addresses must be 16-byte aligned")
+        raise ValueError("matrix addresses must be 16-byte aligned")
     out = x.new_empty((m, n))
-    launch = _load(x.device.index, "fp16_linear")
+    launch = _load(x.device.index, _TRAIN_SYMBOLS[x.dtype][0])
     status = launch(x.data_ptr(), weight.data_ptr(), None if bias is None else bias.data_ptr(),
                     out.data_ptr(), m, n, k, torch.cuda.current_stream().cuda_stream)
     if status:
-        raise RuntimeError(f"FP16 HIP launch failed with status {status}")
+        raise RuntimeError(f"{x.dtype} HIP launch failed with status {status}")
     return out
 
 
 def _direct_grads(x, weight, dy, need_x, need_w):
     dx = torch.empty_like(x) if need_x else None
     dw = torch.empty_like(weight) if need_w else None
-    launch = _load(x.device.index, "fp16_backward")
+    launch = _load(x.device.index, _TRAIN_SYMBOLS[x.dtype][1])
     status = launch(x.data_ptr(), weight.data_ptr(), dy.data_ptr(),
                     dx.data_ptr() if need_x else None, dw.data_ptr() if need_w else None,
                     x.size(0), weight.size(0), x.size(1), torch.cuda.current_stream().cuda_stream)
     if status:
-        raise RuntimeError(f"FP16 backward HIP launch failed with status {status}")
+        raise RuntimeError(f"{x.dtype} backward HIP launch failed with status {status}")
     return dx, dw
 
 
-class _LinearFP16(torch.autograd.Function):
+class _TiledLinear(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, weight, bias, backward_impl):
         ctx.backward_impl = backward_impl
         ctx.save_for_backward(x, weight)
-        return _half_mm(x, weight, bias)
+        return _train_mm(x, weight, bias)
 
     @staticmethod
     @torch.autograd.function.once_differentiable
@@ -124,18 +134,19 @@ class _LinearFP16(torch.autograd.Function):
         x, weight = ctx.saved_tensors
         need_x, need_w, need_b, _ = ctx.needs_input_grad
         dy = dy.resolve_neg().contiguous()
+        if dy.data_ptr() % 16:
+            dy = dy.clone()
         if ctx.backward_impl == "direct":
             dx, dw = _direct_grads(x, weight, dy, need_x, need_w)
         else:
-            # Original baseline: _half_mm materializes these transpose views.
-            dx = _half_mm(dy, weight.T) if need_x else None
-            dw = _half_mm(dy.T, x.T) if need_w else None
-        db = dy.sum(dim=0) if need_b else None
+            # Regression control: _train_mm materializes these transpose views.
+            dx = _train_mm(dy, weight.T) if need_x else None
+            dw = _train_mm(dy.T, x.T) if need_w else None
+        db = dy.sum(dim=0, dtype=torch.float32).to(dy.dtype) if need_b else None
         return dx, dw, db, None
 
 
-def fp16_linear(x, weight, bias=None, *, backward_impl="direct"):
-    """FP16 linear with first-order gradients. M, N and K must be multiples of 64."""
+def _training_linear(x, weight, bias, backward_impl, dtype):
     if backward_impl not in ("copy", "direct"):
         raise ValueError("backward_impl must be 'copy' or 'direct'")
     if x.ndim != 2 or weight.ndim != 2 or x.size(1) != weight.size(1):
@@ -145,22 +156,42 @@ def fp16_linear(x, weight, bias=None, *, backward_impl="direct"):
     if bias is not None and bias.shape != (n,):
         raise ValueError("expected bias[N]")
     if min(m, n, k) <= 0 or m % 64 or n % 64 or k % 64:
-        raise ValueError("FP16 training requires M, N and K to be positive multiples of 64")
+        raise ValueError("training requires M, N and K to be positive multiples of 64")
     if max(m, n, k) > 65535 * 64 or max(m * n, m * k, n * k) > 2**31 - 1:
         raise ValueError("oversized matrix")
     if not torch.version.hip or not x.is_cuda or x.device.index != torch.cuda.current_device():
         raise ValueError("expected the current ROCm device")
-    amp = torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.float16
+    amp = torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == dtype
     for t in (x, weight, bias):
         if t is None:
             continue
         if t.layout != torch.strided or t.device != x.device or t.is_neg():
             raise ValueError("expected strided tensors on the same GPU without lazy negation")
-        if t.dtype != torch.float16 and not (amp and t.dtype == torch.float32):
-            raise ValueError("expected FP16 inputs or FP32 under FP16 autocast")
+        if t.dtype != dtype and not (amp and t.dtype == torch.float32):
+            raise ValueError(f"expected {dtype} inputs or FP32 with matching autocast")
     # Cast outside the Function so autograd restores FP32 master gradients in AMP.
-    b = None if bias is None else bias.half().contiguous()
-    return _LinearFP16.apply(x.half().contiguous(), weight.half().contiguous(), b, backward_impl)
+    b = None if bias is None else bias.to(dtype).contiguous()
+    return _TiledLinear.apply(x.to(dtype).contiguous(), weight.to(dtype).contiguous(), b, backward_impl)
+
+
+def bf16_linear(x, weight, bias=None, *, backward_impl="direct"):
+    """BF16 linear with first-order gradients. M, N and K must be multiples of 64."""
+    return _training_linear(x, weight, bias, backward_impl, torch.bfloat16)
+
+
+class BF16Linear(torch.nn.Linear):
+    """Train under BF16 autocast with standard nn.Linear parameters."""
+
+    def __init__(self, *args, backward_impl="direct", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.backward_impl = backward_impl
+
+    def forward(self, input):
+        return bf16_linear(input, self.weight, self.bias, backward_impl=self.backward_impl)
+
+
+def fp16_linear(x, weight, bias=None, *, backward_impl="direct"):
+    return _training_linear(x, weight, bias, backward_impl, torch.float16)
 
 
 class FP16Linear(torch.nn.Linear):

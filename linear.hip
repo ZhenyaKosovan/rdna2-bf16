@@ -114,7 +114,7 @@ __device__ __forceinline__ void stage_pack(unsigned (*dst)[Pitch], int offset, P
 template<int Rows, bool TransX = false, bool TransW = false, typename T>
 __global__ __launch_bounds__(Rows * 4) void linear_tile(
     const Pack* __restrict__ x, const Pack* __restrict__ w,
-    T* __restrict__ y, int n, int stride, const _Float16* bias) {
+    T* __restrict__ y, int n, int stride, const T* bias) {
     constexpr int tile_k = 32;
     constexpr int wloads = 64 / Rows;
     __shared__ unsigned xs[tile_k / 2][Rows + 4];
@@ -183,18 +183,16 @@ __global__ __launch_bounds__(Rows * 4) void linear_tile(
         for (int j = 0; j < 4; ++j) {
             const int col = left + j0 + j;
             float value = acc[i][j];
-            if constexpr (std::is_same_v<T, _Float16>) {
-                if (bias) value += float(bias[col]);
-            }
+            if (bias) value += float(bias[col]);
             y[(top + i0 + i) * n + col] = T(value);
         }
 }
-} // namespace
 
-// FP16 training uses the same tile geometry for Y, dX and dW. The caller
-// supplies contiguous matrices and optional bias, with no reinterpretation as BF16.
-extern "C" int fp16_linear(const Pack* x, const Pack* w, const _Float16* bias,
-                           _Float16* y, int m, int n, int k, hipStream_t stream) {
+// One launch path for training. T determines the packed representation, math,
+// bias conversion and final rounding; layouts and stream handling are shared.
+template<typename T>
+int train_forward(const Pack* x, const Pack* w, const T* bias,
+                  T* y, int m, int n, int k, hipStream_t stream) {
     if (!x || !w || !y || (uintptr_t(x) | uintptr_t(w)) % 16 ||
         m <= 0 || n <= 0 || k <= 0 || m % 64 || n % 64 || k % 64 ||
         int64_t(m) * n > INT32_MAX || int64_t(n) * k > INT32_MAX ||
@@ -207,9 +205,9 @@ extern "C" int fp16_linear(const Pack* x, const Pack* w, const _Float16* bias,
 
 // Inputs in forward layout: X[M,K], W[N,K], dY[M,N]. A null output skips
 // that gradient entirely (e.g. the first layer typically needs only dW).
-extern "C" int fp16_backward(const Pack* x, const Pack* w, const Pack* dy,
-                             _Float16* dx, _Float16* dw, int m, int n, int k,
-                             hipStream_t stream) {
+template<typename T>
+int train_backward(const Pack* x, const Pack* w, const Pack* dy, T* dx, T* dw,
+                   int m, int n, int k, hipStream_t stream) {
     if (!x || !w || !dy || (uintptr_t(x) | uintptr_t(w) | uintptr_t(dy)) % 16 ||
         m <= 0 || n <= 0 || k <= 0 || m % 64 || n % 64 || k % 64 ||
         int64_t(m) * n > INT32_MAX || int64_t(n) * k > INT32_MAX ||
@@ -217,18 +215,42 @@ extern "C" int fp16_backward(const Pack* x, const Pack* w, const Pack* dy,
         return hipErrorInvalidValue;
     if (dx) {
         // dX = dY @ W, reducing over N.
-        linear_tile<64, false, true><<<dim3(k / 64, m / 64), 256, 0, stream>>>(
+        linear_tile<64, false, true, T><<<dim3(k / 64, m / 64), 256, 0, stream>>>(
             dy, w, dx, k, n / 8, nullptr);
         const auto status = hipGetLastError();
         if (status != hipSuccess) return status;
     }
     if (dw) {
         // dW = dY.T @ X, reducing over M.
-        linear_tile<64, true, true><<<dim3(k / 64, n / 64), 256, 0, stream>>>(
+        linear_tile<64, true, true, T><<<dim3(k / 64, n / 64), 256, 0, stream>>>(
             dy, x, dw, k, m / 8, nullptr);
         return hipGetLastError();
     }
     return hipSuccess;
+}
+
+} // namespace
+
+extern "C" int bf16_train_forward(const Pack* x, const Pack* w, const hip_bfloat16* bias,
+                                  hip_bfloat16* y, int m, int n, int k, hipStream_t stream) {
+    return train_forward(x, w, bias, y, m, n, k, stream);
+}
+
+extern "C" int bf16_backward(const Pack* x, const Pack* w, const Pack* dy,
+                             hip_bfloat16* dx, hip_bfloat16* dw, int m, int n, int k,
+                             hipStream_t stream) {
+    return train_backward(x, w, dy, dx, dw, m, n, k, stream);
+}
+
+extern "C" int fp16_linear(const Pack* x, const Pack* w, const _Float16* bias,
+                           _Float16* y, int m, int n, int k, hipStream_t stream) {
+    return train_forward(x, w, bias, y, m, n, k, stream);
+}
+
+extern "C" int fp16_backward(const Pack* x, const Pack* w, const Pack* dy,
+                             _Float16* dx, _Float16* dw, int m, int n, int k,
+                             hipStream_t stream) {
+    return train_backward(x, w, dy, dx, dw, m, n, k, stream);
 }
 
 // Non-overlapping contiguous device buffers, current HIP device and caller's stream.
@@ -243,9 +265,9 @@ extern "C" int bf16_linear(const Pack* x, const Pack* w, hip_bfloat16* y,
         if (m % variant || n % 64 || k % 32) return hipErrorInvalidValue;
         const dim3 grid(n / 64, m / variant);
         if (variant == 32)
-            linear_tile<32><<<grid, 128, 0, stream>>>(x, w, y, n, k / 8, nullptr);
+            linear_tile<32, false, false, hip_bfloat16><<<grid, 128, 0, stream>>>(x, w, y, n, k / 8, nullptr);
         else
-            linear_tile<64><<<grid, 256, 0, stream>>>(x, w, y, n, k / 8, nullptr);
+            linear_tile<64, false, false, hip_bfloat16><<<grid, 256, 0, stream>>>(x, w, y, n, k / 8, nullptr);
         return hipGetLastError();
     }
     const int cols = variant;

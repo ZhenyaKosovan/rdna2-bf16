@@ -33,14 +33,11 @@ def main():
     rng = random.Random(SEED)
     weights = [(torch.randn(n, k, device="cuda") * (k**-0.5)).bfloat16()
                for n, k in [(INTERMEDIATE, HIDDEN), (INTERMEDIATE, HIDDEN), (HIDDEN, INTERMEDIATE)]]
-    half_weights = [w.half() for w in weights]
     for tokens in (1, 8, 128):
         x = torch.randn(tokens, HIDDEN, device="cuda").bfloat16()
-        x_half = x.half()
         ref = swiglu(x.float(), [w.float() for w in weights], F.linear)
         runs = {
             "bf16": lambda _: swiglu(x, weights, F.linear),
-            "fp16": lambda _: swiglu(x_half, half_weights, F.linear),
             "auto": lambda _: swiglu(x, weights, linear),
         }
         errors = {}

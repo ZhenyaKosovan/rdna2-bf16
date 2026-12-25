@@ -9,8 +9,8 @@ if [[ ! -f linear.so || linear.hip -nt linear.so || autoresearch.sh -nt linear.s
 fi
 run=(uv run --offline --no-project --python /usr/bin/python python -u)
 case ${1:-} in
-    test) exec "${run[@]}" -m unittest -v test_linear ;;
+    test) exec "${run[@]}" -m unittest -v test_linear.LinearTests test_bf16 ;;
     mlp)  exec "${run[@]}" bench_mlp.py ;;
-    train) shift; exec "${run[@]}" train_fp16.py "$@" ;;
+    train) shift; exec "${run[@]}" train_bf16.py "$@" ;;
 esac
 exec "${run[@]}" benchmark.py "$@"

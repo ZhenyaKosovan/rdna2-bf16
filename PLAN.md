@@ -1,5 +1,7 @@
 # BF16 training plan for the Radeon RX 6700S
 
+**Status:** Milestones 1 and 2 completed. Nine BF16 tests passed. Three paired training runs met the numerical gates. [Measurements and limitations](autoresearch.md) · [Raw evidence](results/bf16/). Next: milestone 3, profiling before tuning.
+
 ## Decision and scope
 
 Measure whether an opt-in HIP linear layer can reduce the time for a **complete BF16 training update** relative to stock PyTorch BF16 on this laptop. Faster inference or backward alone does not count as a training win. The project targets the RX 6700S (physical gfx1032, 8 GB). The launcher uses the local ROCm compatibility target gfx1030 only in the child process. Do not change the driver, firmware, desktop power profile or global PyTorch dispatch.
