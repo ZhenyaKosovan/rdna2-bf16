@@ -1,6 +1,6 @@
 # BF16 training plan for the Radeon RX 6700S
 
-**Status:** Milestones 1 and 2 completed. Nine BF16 tests passed. Three paired training runs met the numerical gates. [Measurements and limitations](autoresearch.md) · [Raw evidence](results/bf16/). Next: milestone 3, profiling before tuning.
+**Status:** Milestones 1 and 2 passed. Milestone 3 profiling is complete. The bounded sweep stopped after repeated full-step slowdowns with 32 rows. Keep 64 rows. [Handoff and next experiments](handoff.md) · [Measurements](autoresearch.md) · [Raw evidence](results/bf16/).
 
 ## Decision and scope
 

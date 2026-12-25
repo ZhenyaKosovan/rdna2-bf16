@@ -1,0 +1,14 @@
+{
+  "stock": {
+    "clone": 0,
+    "contiguous": 0,
+    "copy_": 11,
+    "_to_copy": 11
+  },
+  "adapter": {
+    "clone": 0,
+    "contiguous": 0,
+    "copy_": 13,
+    "_to_copy": 13
+  }
+}

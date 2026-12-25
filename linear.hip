@@ -75,24 +75,25 @@ void launch(const Pack* x, const Pack* w, hip_bfloat16* y,
 using HalfPair = _Float16 __attribute__((ext_vector_type(2)));
 
 // A normal operand is [output, reduction]. For [reduction, output], a
-// half-wave reads two consecutive rows of 64 halves, four columns per lane.
+// subgroup reads two consecutive rows of Span halves, four columns per lane.
 // Keep the raw loads separate from the shuffle so we can prefetch the next tile.
-template<bool Transposed>
+template<bool Transposed, int Span>
 __device__ __forceinline__ Pack load_pack(const Pack* src, int first, int width,
                                           int stride, int base) {
     const int tid = threadIdx.x;
     if constexpr (!Transposed) {
         return src[(first + tid / 4) * stride + base + tid % 4];
     } else {
-        const int row = base * 8 + 2 * (tid / 16);
+        constexpr int lanes = Span / 4;
+        const int row = base * 8 + 2 * (tid / lanes);
         const auto* ptr = reinterpret_cast<const uint2*>(src) +
-                          row * (width / 4) + first / 4 + tid % 16;
+                          row * (width / 4) + first / 4 + tid % lanes;
         const uint2 even = ptr[0], odd = ptr[width / 4];
         return {{even.x, even.y, odd.x, odd.y}};
     }
 }
 
-template<bool Transposed, int Pitch>
+template<bool Transposed, int Span, int Pitch>
 __device__ __forceinline__ void stage_pack(unsigned (*dst)[Pitch], int offset, Pack p) {
     const int tid = threadIdx.x;
     if constexpr (!Transposed) {
@@ -101,7 +102,8 @@ __device__ __forceinline__ void stage_pack(unsigned (*dst)[Pitch], int offset, P
     } else {
         // Interleave even/odd reduction rows. LDS now has the same packed
         // pairs as a pre-transposed matrix, without writing one to VRAM.
-        unsigned* group = &dst[tid / 16][offset + 4 * (tid % 16)];
+        constexpr int lanes = Span / 4;
+        unsigned* group = &dst[tid / lanes][offset + 4 * (tid % lanes)];
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
             const unsigned even = p.word[j], odd = p.word[j + 2];
@@ -111,48 +113,56 @@ __device__ __forceinline__ void stage_pack(unsigned (*dst)[Pitch], int offset, P
     }
 }
 
-template<int Rows, bool TransX = false, bool TransW = false, typename T>
-__global__ __launch_bounds__(Rows * 4) void linear_tile(
+template<int Rows, bool TransX, bool TransW, typename T, int RegRows = 4, int Unroll = 4>
+__global__ __launch_bounds__(Rows * 16 / RegRows) void linear_tile(
     const Pack* __restrict__ x, const Pack* __restrict__ w,
     T* __restrict__ y, int n, int stride, const T* bias) {
     constexpr int tile_k = 32;
-    constexpr int wloads = 64 / Rows;
+    // A group of 4 threads stages 32 halves. Every pass loads Span rows,
+    // including the two-pass case for a 128-thread workgroup and 64 columns.
+    constexpr int span = Rows * 4 / RegRows;
+    static_assert((Rows == 32 || Rows == 64) && (RegRows == 4 || RegRows == 8));
+    constexpr int xloads = Rows / span, wloads = 64 / span;
     __shared__ unsigned xs[tile_k / 2][Rows + 4];
     __shared__ unsigned ws[tile_k / 2][64 + 4];
     const int tid = threadIdx.x;
-    static_assert(Rows == 64 || (!TransX && !TransW));
     const int top = blockIdx.y * Rows, left = blockIdx.x * 64;
-    const int i0 = tid / 16 * 4, j0 = tid % 16 * 4;
+    const int i0 = tid / 16 * RegRows, j0 = tid % 16 * 4;
     const int m = gridDim.y * Rows;
-    Pack a = load_pack<TransX>(x, top, m, stride, 0), b[wloads];
+    Pack a[xloads], b[wloads];
+#pragma unroll
+    for (int l = 0; l < xloads; ++l)
+        a[l] = load_pack<TransX, span>(x, top + l * span, m, stride, 0);
 #pragma unroll
     for (int l = 0; l < wloads; ++l)
-        b[l] = load_pack<TransW>(w, left + l * Rows, n, stride, 0);
-    float acc[4][4] = {};
+        b[l] = load_pack<TransW, span>(w, left + l * span, n, stride, 0);
+    float acc[RegRows][4] = {};
     for (int base = 0; base < stride; base += 4) {
-        stage_pack<TransX>(xs, 0, a);
 #pragma unroll
-        for (int l = 0; l < wloads; ++l) stage_pack<TransW>(ws, l * Rows, b[l]);
+        for (int l = 0; l < xloads; ++l) stage_pack<TransX, span>(xs, l * span, a[l]);
+#pragma unroll
+        for (int l = 0; l < wloads; ++l) stage_pack<TransW, span>(ws, l * span, b[l]);
         __syncthreads();
         // Have the next global loads in flight during this tile's arithmetic.
         if (base + 4 < stride) {
-            a = load_pack<TransX>(x, top, m, stride, base + 4);
+#pragma unroll
+            for (int l = 0; l < xloads; ++l)
+                a[l] = load_pack<TransX, span>(x, top + l * span, m, stride, base + 4);
 #pragma unroll
             for (int l = 0; l < wloads; ++l)
-                b[l] = load_pack<TransW>(w, left + l * Rows, n, stride, base + 4);
+                b[l] = load_pack<TransW, span>(w, left + l * span, n, stride, base + 4);
         }
-#pragma unroll 4
+#pragma clang loop unroll_count(Unroll)
         for (int t = 0; t < tile_k / 2; ++t) {
-            unsigned ax[4], bw[4];
+            unsigned ax[RegRows], bw[4];
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
-                ax[j] = xs[t][i0 + j];
-                bw[j] = ws[t][j0 + j];
-            }
+            for (int i = 0; i < RegRows; ++i) ax[i] = xs[t][i0 + i];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) bw[j] = ws[t][j0 + j];
             if constexpr (std::is_same_v<T, _Float16>) {
                 // RDNA 2: two native FP16 products per FP32 accumulator update.
 #pragma unroll
-                for (int i = 0; i < 4; ++i) {
+                for (int i = 0; i < RegRows; ++i) {
                     const auto u = __builtin_bit_cast(HalfPair, ax[i]);
 #pragma unroll
                     for (int j = 0; j < 4; ++j) {
@@ -164,7 +174,7 @@ __global__ __launch_bounds__(Rows * 4) void linear_tile(
 #pragma unroll
                 for (int h = 0; h < 2; ++h) {
 #pragma unroll
-                    for (int i = 0; i < 4; ++i) {
+                    for (int i = 0; i < RegRows; ++i) {
                         const float u = __uint_as_float(h ? ax[i] & 0xffff0000u : ax[i] << 16);
 #pragma unroll
                         for (int j = 0; j < 4; ++j) {
@@ -178,7 +188,7 @@ __global__ __launch_bounds__(Rows * 4) void linear_tile(
         __syncthreads();
     }
 #pragma unroll
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < RegRows; ++i)
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int col = left + j0 + j;
@@ -186,6 +196,28 @@ __global__ __launch_bounds__(Rows * 4) void linear_tile(
             if (bias) value += float(bias[col]);
             y[(top + i0 + i) * n + col] = T(value);
         }
+}
+
+// Compile-time knobs for isolated benchmark builds. Defaults match the control.
+#ifndef BF16_ROWS
+#define BF16_ROWS 64
+#endif
+#ifndef BF16_REG_ROWS
+#define BF16_REG_ROWS 4
+#endif
+#ifndef BF16_UNROLL
+#define BF16_UNROLL 4
+#endif
+
+template<bool TransX, bool TransW, typename T>
+void project(const Pack* a, const Pack* b, T* out, int m, int n, int k,
+             hipStream_t stream, const T* bias = nullptr) {
+    constexpr bool bf = std::is_same_v<T, hip_bfloat16>;
+    constexpr int rows = bf ? BF16_ROWS : 64, reg = bf ? BF16_REG_ROWS : 4;
+    constexpr int unroll = bf ? BF16_UNROLL : 4;
+    const dim3 grid(n / 64, m / rows);
+    linear_tile<rows, TransX, TransW, T, reg, unroll><<<grid, rows * 16 / reg, 0, stream>>>(
+        a, b, out, n, k / 8, bias);
 }
 
 // One launch path for training. T determines the packed representation, math,
@@ -196,10 +228,9 @@ int train_forward(const Pack* x, const Pack* w, const T* bias,
     if (!x || !w || !y || (uintptr_t(x) | uintptr_t(w)) % 16 ||
         m <= 0 || n <= 0 || k <= 0 || m % 64 || n % 64 || k % 64 ||
         int64_t(m) * n > INT32_MAX || int64_t(n) * k > INT32_MAX ||
-        int64_t(m) * k > INT32_MAX || m / 64 > 65535)
+        int64_t(m) * k > INT32_MAX || m / (std::is_same_v<T, hip_bfloat16> ? BF16_ROWS : 64) > 65535)
         return hipErrorInvalidValue;
-    const dim3 grid(n / 64, m / 64);
-    linear_tile<64><<<grid, 256, 0, stream>>>(x, w, y, n, k / 8, bias);
+    project<false, false>(x, w, y, m, n, k, stream, bias);
     return hipGetLastError();
 }
 
@@ -208,22 +239,21 @@ int train_forward(const Pack* x, const Pack* w, const T* bias,
 template<typename T>
 int train_backward(const Pack* x, const Pack* w, const Pack* dy, T* dx, T* dw,
                    int m, int n, int k, hipStream_t stream) {
+    constexpr int rows = std::is_same_v<T, hip_bfloat16> ? BF16_ROWS : 64;
     if (!x || !w || !dy || (uintptr_t(x) | uintptr_t(w) | uintptr_t(dy)) % 16 ||
         m <= 0 || n <= 0 || k <= 0 || m % 64 || n % 64 || k % 64 ||
         int64_t(m) * n > INT32_MAX || int64_t(n) * k > INT32_MAX ||
-        int64_t(m) * k > INT32_MAX || m / 64 > 65535 || n / 64 > 65535)
+        int64_t(m) * k > INT32_MAX || m / rows > 65535 || n / rows > 65535)
         return hipErrorInvalidValue;
     if (dx) {
         // dX = dY @ W, reducing over N.
-        linear_tile<64, false, true, T><<<dim3(k / 64, m / 64), 256, 0, stream>>>(
-            dy, w, dx, k, n / 8, nullptr);
+        project<false, true>(dy, w, dx, m, k, n, stream);
         const auto status = hipGetLastError();
         if (status != hipSuccess) return status;
     }
     if (dw) {
         // dW = dY.T @ X, reducing over M.
-        linear_tile<64, true, true, T><<<dim3(k / 64, n / 64), 256, 0, stream>>>(
-            dy, x, dw, k, m / 8, nullptr);
+        project<true, true>(dy, x, dw, n, k, m, stream);
         return hipGetLastError();
     }
     return hipSuccess;

@@ -12,5 +12,15 @@ case ${1:-} in
     test) exec "${run[@]}" -m unittest -v test_linear.LinearTests test_bf16 ;;
     mlp)  exec "${run[@]}" bench_mlp.py ;;
     train) shift; exec "${run[@]}" train_bf16.py "$@" ;;
+    copies) exec "${run[@]}" profile_bf16.py --copies ;;
+    telemetry) exec "${run[@]}" profile_bf16.py --telemetry ;;
+    profile)
+        trace=$(mktemp -d)
+        trap 'rm -rf -- "$trace"' EXIT
+        rocprofv3 --kernel-trace --memory-copy-trace --marker-trace -f csv -d "$trace" \
+            -- /usr/bin/python profile_bf16.py >&2
+        "${run[@]}" profile_report.py "$trace"
+        exit ;;
+    sweep) shift; exec "${run[@]}" sweep_bf16.py "$@" ;;
 esac
 exec "${run[@]}" benchmark.py "$@"

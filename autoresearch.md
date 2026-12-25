@@ -56,6 +56,8 @@ optimizer.step()
 
 The HIP kernel in `linear.hip` widens BF16 values in registers and accumulates in FP32. The GPU does not gain native BF16 dot-product instructions. Direct backward loads the original contiguous matrices and interleaves adjacent reduction rows on-chip. `backward_impl="copy"` is a correctness control. Arbitrary strided inputs may still require normalization. The separate `rdna2.linear` inference operator does not support training. Run `./autoresearch.sh` for BF16 projection timings or `./autoresearch.sh mlp` for the BF16 gated-block benchmark.
 
-## Next decision
+## Phase 3: GPU profile and row-tile sweep
 
-Profile the changing latency and the relative cost of forward, backward and optimizer operations. Select the next tile experiment from that evidence. Do not change the default for a real model until held-out shapes and changing minibatches confirm the benefit. The pre-change experiments remain available in Git at `2442160`.
+The adapter's forward and gradient projections accounted for 77.1–77.9% of summed GPU kernel dispatch time in two ROCm traces. The separate telemetry run reproduced the latency change when the GPU clock dropped. These diagnostics are not additional samples for the full-step results above.
+
+The 32-row candidate lost all eight paired rounds at batch 1024 and five of eight at batch 512. The 64-row control remains the default. See [handoff.md](handoff.md) for phase timings, correctness checks, limitations, commands and the next decision. The pre-change experiments remain available in Git at `2442160`.

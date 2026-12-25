@@ -1,0 +1,166 @@
+{
+  "precision": "bf16",
+  "profile": "quiet",
+  "round_medians": [
+    {
+      "round": 0,
+      "backend": "stock",
+      "step_ms": 85.45318359999999,
+      "samples": 20,
+      "sclk_mhz": 883.5,
+      "mclk_mhz": 875.0,
+      "junction_c": 55.0,
+      "power_w": 27.0
+    },
+    {
+      "round": 0,
+      "backend": "adapter",
+      "step_ms": 15.359508400000001,
+      "samples": 4,
+      "sclk_mhz": 815.5,
+      "mclk_mhz": 875.0,
+      "junction_c": 56.0,
+      "power_w": 27.5
+    },
+    {
+      "round": 1,
+      "backend": "adapter",
+      "step_ms": 15.9106208,
+      "samples": 4,
+      "sclk_mhz": 733.5,
+      "mclk_mhz": 875.0,
+      "junction_c": 56.0,
+      "power_w": 27.5
+    },
+    {
+      "round": 1,
+      "backend": "stock",
+      "step_ms": 87.5750248,
+      "samples": 20,
+      "sclk_mhz": 842.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 55.0,
+      "power_w": 27.0
+    },
+    {
+      "round": 2,
+      "backend": "stock",
+      "step_ms": 86.17707940000001,
+      "samples": 21,
+      "sclk_mhz": 870.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 55.0,
+      "power_w": 27.0
+    },
+    {
+      "round": 2,
+      "backend": "adapter",
+      "step_ms": 15.8137094,
+      "samples": 4,
+      "sclk_mhz": 750.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 56.5,
+      "power_w": 28.0
+    },
+    {
+      "round": 3,
+      "backend": "adapter",
+      "step_ms": 16.3567286,
+      "samples": 4,
+      "sclk_mhz": 734.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 56.5,
+      "power_w": 27.0
+    },
+    {
+      "round": 3,
+      "backend": "stock",
+      "step_ms": 87.7829418,
+      "samples": 21,
+      "sclk_mhz": 874.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 56.0,
+      "power_w": 27.0
+    },
+    {
+      "round": 4,
+      "backend": "stock",
+      "step_ms": 89.21888179999999,
+      "samples": 21,
+      "sclk_mhz": 838.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 56.0,
+      "power_w": 27.0
+    },
+    {
+      "round": 4,
+      "backend": "adapter",
+      "step_ms": 15.8148534,
+      "samples": 4,
+      "sclk_mhz": 755.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 56.0,
+      "power_w": 27.0
+    },
+    {
+      "round": 5,
+      "backend": "adapter",
+      "step_ms": 19.4217906,
+      "samples": 4,
+      "sclk_mhz": 594.5,
+      "mclk_mhz": 875.0,
+      "junction_c": 56.0,
+      "power_w": 26.5
+    },
+    {
+      "round": 5,
+      "backend": "stock",
+      "step_ms": 146.706552,
+      "samples": 35,
+      "sclk_mhz": 499.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 54.0,
+      "power_w": 21.0
+    },
+    {
+      "round": 6,
+      "backend": "stock",
+      "step_ms": 141.1655694,
+      "samples": 34,
+      "sclk_mhz": 526.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 54.0,
+      "power_w": 21.0
+    },
+    {
+      "round": 6,
+      "backend": "adapter",
+      "step_ms": 22.063138600000002,
+      "samples": 5,
+      "sclk_mhz": 497.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 55.0,
+      "power_w": 22.0
+    },
+    {
+      "round": 7,
+      "backend": "adapter",
+      "step_ms": 23.1698518,
+      "samples": 6,
+      "sclk_mhz": 489.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 55.0,
+      "power_w": 22.0
+    },
+    {
+      "round": 7,
+      "backend": "stock",
+      "step_ms": 140.0277352,
+      "samples": 33,
+      "sclk_mhz": 525.0,
+      "mclk_mhz": 875.0,
+      "junction_c": 55.0,
+      "power_w": 21.0
+    }
+  ]
+}
