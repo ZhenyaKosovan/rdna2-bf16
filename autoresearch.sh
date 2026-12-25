@@ -30,5 +30,6 @@ case ${1:-} in
     confirm) shift; exec "${run[@]}" confirm_bf16.py "$@" ;;
     gated) shift; exec "${run[@]}" train_gated_bf16.py "$@" ;;
     small-m) exec "${run[@]}" bench_small_m.py ;;
+    transformer) shift; exec "${run[@]}" train_transformer_bf16.py "$@" ;;
 esac
 exec "${run[@]}" benchmark.py "$@"
