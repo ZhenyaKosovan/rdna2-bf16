@@ -11,7 +11,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from rdna2 import BF16Linear
+from rdna2 import BF16_KERNELS, BF16Linear
 
 SEED, BATCH = 1769, 1024
 WARMUP, ROUNDS, STEPS = 5, 8, 5
@@ -147,6 +147,8 @@ def validate_update(model, optimizer, initial, final, *, expected_steps=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stock-only", action="store_true", help="run the BF16 control alone")
+    parser.add_argument("--kernel", choices=sorted(BF16_KERNELS), default="control",
+                        help="BF16 HIP training kernel (default: control)")
     args = parser.parse_args()
     if not torch.version.hip or not torch.cuda.is_available():
         parser.error("requires ROCm PyTorch and a visible GPU")
@@ -158,14 +160,15 @@ def main():
     batch = torch.randn(BATCH, 1024, device="cuda")
     models = {"stock": autoencoder()}
     if not args.stock_only:
-        models["adapter"] = autoencoder(BF16Linear)
+        models["adapter"] = autoencoder(partial(BF16Linear, kernel=args.kernel))
         models["adapter"].load_state_dict(models["stock"].state_dict())
     reference = autoencoder()
     initial = evaluate(reference, models["stock"], batch)
     errors = preflight(models, batch)
     optimizers = {key: torch.optim.AdamW(m.parameters(), lr=LR, eps=EPS) for key, m in models.items()}
     result = {
-        "precision": "bf16", "gpu": gpu.name, "arch": gpu.gcnArchName,
+        "precision": "bf16", "kernel": None if args.stock_only else args.kernel,
+        "gpu": gpu.name, "arch": gpu.gcnArchName,
         "torch": torch.__version__, "hip": torch.version.hip,
         "profile": profile.read_text().strip() if profile.exists() else None,
         "seed": SEED, "batch": BATCH, "widths": [1024, 2048, 1024],

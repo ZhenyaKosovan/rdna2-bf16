@@ -7,6 +7,10 @@ ulimit -c 0
 if [[ ! -f linear.so || linear.hip -nt linear.so || autoresearch.sh -nt linear.so ]]; then
     hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared --offload-arch=gfx1030 linear.hip -o linear.so
 fi
+if [[ ! -f linear_reg8x8.so || linear.hip -nt linear_reg8x8.so || autoresearch.sh -nt linear_reg8x8.so ]]; then
+    hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared --offload-arch=gfx1030 \
+        -DBF16_REG_ROWS=8 -DBF16_REG_COLS=8 linear.hip -o linear_reg8x8.so
+fi
 run=(uv run --offline --no-project --python /usr/bin/python python -u)
 case ${1:-} in
     test) exec "${run[@]}" -m unittest -v test_linear.LinearTests test_linear.FP16TrainingTests test_bf16 test_measurement ;;

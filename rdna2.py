@@ -9,12 +9,21 @@ import torch
 import torch.nn.functional as F
 
 
+BF16_KERNELS = {
+    "control": "linear.so",
+    "reg8x8": "linear_reg8x8.so",
+}
+
+
 @cache
-def _load(device, symbol="bf16_linear"):
+def _load(device, symbol="bf16_linear", library_name="linear.so"):
     gpu = torch.cuda.get_device_properties(device)
     if "6700S" not in gpu.name or gpu.gcnArchName.split(":")[0] != "gfx1030":
         raise ValueError("requires RX 6700S and the gfx1030 ROCm compatibility target")
-    lib = ct.CDLL(str(Path(__file__).with_name("linear.so")))
+    lib_path = Path(__file__).with_name(library_name)
+    if not lib_path.exists():
+        raise FileNotFoundError(f"missing compiled HIP library: {lib_path}")
+    lib = ct.CDLL(str(lib_path))
     fn = getattr(lib, symbol)
     pointers, dims = {
         "bf16_linear": (3, 4),
@@ -95,7 +104,7 @@ _TRAIN_SYMBOLS = {
 }
 
 
-def _train_mm(x, weight, bias=None):
+def _train_mm(x, weight, bias=None, *, library_name="linear.so"):
     """Launch A @ B.T on PyTorch's current stream."""
     m, k = x.shape
     n = weight.size(0)
@@ -103,7 +112,7 @@ def _train_mm(x, weight, bias=None):
     if (x.data_ptr() | weight.data_ptr()) % 16:
         raise ValueError("matrix addresses must be 16-byte aligned")
     out = x.new_empty((m, n))
-    launch = _load(x.device.index, _TRAIN_SYMBOLS[x.dtype][0])
+    launch = _load(x.device.index, _TRAIN_SYMBOLS[x.dtype][0], library_name)
     status = launch(x.data_ptr(), weight.data_ptr(), None if bias is None else bias.data_ptr(),
                     out.data_ptr(), m, n, k, torch.cuda.current_stream().cuda_stream)
     if status:
@@ -111,10 +120,10 @@ def _train_mm(x, weight, bias=None):
     return out
 
 
-def _direct_grads(x, weight, dy, need_x, need_w):
+def _direct_grads(x, weight, dy, need_x, need_w, *, library_name="linear.so"):
     dx = torch.empty_like(x) if need_x else None
     dw = torch.empty_like(weight) if need_w else None
-    launch = _load(x.device.index, _TRAIN_SYMBOLS[x.dtype][1])
+    launch = _load(x.device.index, _TRAIN_SYMBOLS[x.dtype][1], library_name)
     status = launch(x.data_ptr(), weight.data_ptr(), dy.data_ptr(),
                     dx.data_ptr() if need_x else None, dw.data_ptr() if need_w else None,
                     x.size(0), weight.size(0), x.size(1), torch.cuda.current_stream().cuda_stream)
@@ -125,27 +134,28 @@ def _direct_grads(x, weight, dy, need_x, need_w):
 
 class _TiledLinear(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, weight, bias, backward_impl):
+    def forward(ctx, x, weight, bias, backward_impl, library_name):
         ctx.backward_impl = backward_impl
+        ctx.library_name = library_name
         ctx.save_for_backward(x, weight)
-        return _train_mm(x, weight, bias)
+        return _train_mm(x, weight, bias, library_name=library_name)
 
     @staticmethod
     @torch.autograd.function.once_differentiable
     def backward(ctx, dy):
         x, weight = ctx.saved_tensors
-        need_x, need_w, need_b, _ = ctx.needs_input_grad
+        need_x, need_w, need_b, _, _ = ctx.needs_input_grad
         dy = dy.resolve_neg().contiguous()
         if dy.data_ptr() % 16:
             dy = dy.clone()
         if ctx.backward_impl == "direct":
-            dx, dw = _direct_grads(x, weight, dy, need_x, need_w)
+            dx, dw = _direct_grads(x, weight, dy, need_x, need_w, library_name=ctx.library_name)
         else:
             # Regression control: _train_mm materializes these transpose views.
-            dx = _train_mm(dy, weight.T) if need_x else None
-            dw = _train_mm(dy.T, x.T) if need_w else None
+            dx = _train_mm(dy, weight.T, library_name=ctx.library_name) if need_x else None
+            dw = _train_mm(dy.T, x.T, library_name=ctx.library_name) if need_w else None
         db = dy.sum(dim=0, dtype=torch.float32).to(dy.dtype) if need_b else None
-        return dx, dw, db, None
+        return dx, dw, db, None, None
 
 
 @cache
@@ -189,7 +199,7 @@ def _training_unsupported_reason(x, weight, bias, dtype):
     return None
 
 
-def _training_linear(x, weight, bias, backward_impl, dtype):
+def _training_linear(x, weight, bias, backward_impl, dtype, library_name="linear.so"):
     if backward_impl not in ("copy", "direct"):
         raise ValueError("backward_impl must be 'copy' or 'direct'")
     reason = _training_unsupported_reason(x, weight, bias, dtype)
@@ -197,23 +207,35 @@ def _training_linear(x, weight, bias, backward_impl, dtype):
         raise ValueError(f"unsupported {dtype} training operands: {reason}")
     # Cast outside the Function so autograd restores FP32 master gradients in AMP.
     b = None if bias is None else bias.to(dtype).contiguous()
-    return _TiledLinear.apply(x.to(dtype).contiguous(), weight.to(dtype).contiguous(), b, backward_impl)
+    return _TiledLinear.apply(
+        x.to(dtype).contiguous(), weight.to(dtype).contiguous(), b, backward_impl, library_name
+    )
 
 
-def bf16_linear(x, weight, bias=None, *, backward_impl="direct"):
-    """BF16 linear with first-order gradients. M, N and K must be multiples of 64."""
-    return _training_linear(x, weight, bias, backward_impl, torch.bfloat16)
+def bf16_linear(x, weight, bias=None, *, backward_impl="direct", kernel="control"):
+    """BF16 linear with first-order gradients. M, N and K must be multiples of 64.
+
+    kernel selects the compiled HIP library: 'control' (4x4 default) or 'reg8x8' (opt-in 8x8).
+    """
+    if kernel not in BF16_KERNELS:
+        raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
+    return _training_linear(x, weight, bias, backward_impl, torch.bfloat16, BF16_KERNELS[kernel])
 
 
 class BF16Linear(torch.nn.Linear):
     """Train under BF16 autocast with standard nn.Linear parameters."""
 
-    def __init__(self, *args, backward_impl="direct", **kwargs):
+    def __init__(self, *args, backward_impl="direct", kernel="control", **kwargs):
         super().__init__(*args, **kwargs)
+        if kernel not in BF16_KERNELS:
+            raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
         self.backward_impl = backward_impl
+        self.kernel = kernel
 
     def forward(self, input):
-        return bf16_linear(input, self.weight, self.bias, backward_impl=self.backward_impl)
+        return bf16_linear(
+            input, self.weight, self.bias, backward_impl=self.backward_impl, kernel=self.kernel
+        )
 
 
 class DispatchLinear(torch.nn.Linear):
@@ -224,13 +246,17 @@ class DispatchLinear(torch.nn.Linear):
     fallback applies only to pre-checked unsupported inputs in 'auto' mode.
     """
 
-    def __init__(self, *args, policy="auto", adapter=bf16_linear, backward_impl="direct", **kwargs):
+    def __init__(self, *args, policy="auto", kernel="control", adapter=None,
+                 backward_impl="direct", **kwargs):
         super().__init__(*args, **kwargs)
         if policy not in ("stock", "strict", "auto"):
             raise ValueError("policy must be 'stock', 'strict', or 'auto'")
+        if kernel not in BF16_KERNELS:
+            raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
         if backward_impl not in ("copy", "direct"):
             raise ValueError("backward_impl must be 'copy' or 'direct'")
         self.policy = policy
+        self.kernel = kernel
         self.adapter = adapter
         self.backward_impl = backward_impl
         self.adapter_calls = 0
@@ -258,7 +284,13 @@ class DispatchLinear(torch.nn.Linear):
             self.fallback_counts[reason] += 1
             self.stock_calls += 1
             return out
-        out = self.adapter(input, self.weight, self.bias, backward_impl=self.backward_impl)
+        if self.adapter is not None:
+            out = self.adapter(input, self.weight, self.bias, backward_impl=self.backward_impl)
+        else:
+            out = bf16_linear(
+                input, self.weight, self.bias,
+                backward_impl=self.backward_impl, kernel=self.kernel,
+            )
         self.adapter_calls += 1
         return out
 

@@ -154,3 +154,64 @@ class BF16TrainingTests(unittest.TestCase):
         stock_ref = torch.nn.Linear(64, 128, bias=False, device="cuda")
         stock_ref.load_state_dict(layer_auto.state_dict(), strict=True)
         self.assertTrue(torch.equal(stock_ref.weight, layer_auto.weight))
+
+    def test_reg8x8_public_api_and_rollback(self):
+        from pathlib import Path
+        import rdna2
+
+        # Unknown kernel name rejected everywhere
+        x = torch.randn((128, 64), dtype=torch.bfloat16, device="cuda")
+        w = torch.randn((192, 64), dtype=torch.bfloat16, device="cuda")
+        with self.assertRaises(ValueError):
+            bf16_linear(x, w, kernel="missing")
+        with self.assertRaises(ValueError):
+            BF16Linear(64, 192, kernel="missing")
+        with self.assertRaises(ValueError):
+            DispatchLinear(64, 192, kernel="missing")
+
+        # Missing compiled library fails explicitly (never silently falls back)
+        with self.assertRaises(FileNotFoundError):
+            rdna2._load(0, "bf16_train_forward", "nonexistent_bf16_lib.so")
+
+        reg8x8_lib = Path(rdna2.__file__).with_name("linear_reg8x8.so")
+        if not reg8x8_lib.exists():
+            self.skipTest("linear_reg8x8.so not built in isolated candidate directory")
+
+        # Verify linear_reg8x8.so actually holds the (64, 8, 8, 4, False) zero-spill kernels
+        import profile_report
+        isa_info = profile_report.isa(reg8x8_lib, expected_config=(64, 8, 8, 4, False))
+        profile_report.validate_isa_resources(isa_info, (64, 8, 8, 4, False))
+
+        # Exact tensor equality between kernel="control" and kernel="reg8x8" across public APIs
+        b = torch.randn((192,), dtype=torch.bfloat16, device="cuda")
+        dy = torch.randn((128, 192), dtype=torch.bfloat16, device="cuda")
+        outs = {}
+        for kname in ("control", "reg8x8"):
+            xc = x.detach().clone().requires_grad_()
+            wc = w.detach().clone().requires_grad_()
+            bc = b.detach().clone().requires_grad_()
+            y = bf16_linear(xc, wc, bc, kernel=kname)
+            grads = torch.autograd.grad(y, (xc, wc, bc), dy)
+            outs[kname] = (y, *grads)
+        for t_ctrl, t_opt in zip(outs["control"], outs["reg8x8"], strict=True):
+            self.assertTrue(torch.equal(t_ctrl, t_opt))
+
+        # BF16Linear & DispatchLinear with kernel="reg8x8" match control over 5 AdamW updates
+        m_ctrl = BF16Linear(64, 192, device="cuda", kernel="control")
+        m_opt = DispatchLinear(64, 192, device="cuda", policy="auto", kernel="reg8x8")
+        m_opt.load_state_dict(m_ctrl.state_dict(), strict=True)
+        opt_c = torch.optim.AdamW(m_ctrl.parameters(), lr=1e-3)
+        opt_o = torch.optim.AdamW(m_opt.parameters(), lr=1e-3)
+        inp = torch.randn((128, 64), device="cuda")
+        for _ in range(5):
+            for m, o in ((m_ctrl, opt_c), (m_opt, opt_o)):
+                o.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    loss = m(inp).float().square().mean()
+                loss.backward()
+                o.step()
+        self.assertEqual(m_opt.adapter_calls, 5)
+        self.assertEqual(m_opt.stock_calls, 0)
+        for (_, pc), (_, po) in zip(m_ctrl.named_parameters(), m_opt.named_parameters(), strict=True):
+            self.assertTrue(torch.equal(pc.detach(), po.detach()))
+            self.assertTrue(torch.equal(pc.grad, po.grad))
