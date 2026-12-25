@@ -394,7 +394,7 @@ def _provenance():
     hipcc_version = hipcc_out.splitlines()[0] if hipcc_out else None
     ac_online = read_ac_online()
     sources = {}
-    for name in ('linear.hip', 'rdna2.py', 'train_bf16.py', 'profile_bf16.py',
+    for name in ('linear.hip', 'rdna2.py', 'rdna2_ops.py', 'train_bf16.py', 'profile_bf16.py',
                  'profile_report.py', 'sweep_bf16.py', 'confirm_bf16.py',
                  'train_gated_bf16.py', 'autoresearch.sh'):
         path = ROOT / name

@@ -13,7 +13,7 @@ if [[ ! -f linear_reg8x8.so || linear.hip -nt linear_reg8x8.so || autoresearch.s
 fi
 run=(uv run --offline --no-project --python /usr/bin/python python -u)
 case ${1:-} in
-    test) exec "${run[@]}" -m unittest -v test_linear.LinearTests test_linear.FP16TrainingTests test_bf16 test_measurement ;;
+    test) exec "${run[@]}" -m unittest -v test_linear.LinearTests test_linear.FP16TrainingTests test_bf16 test_measurement test_compile ;;
     test-candidate) shift; exec "${run[@]}" test_candidate.py "$@" ;;
     mlp)  exec "${run[@]}" bench_mlp.py ;;
     train) shift; exec "${run[@]}" train_bf16.py "$@" ;;
@@ -29,5 +29,6 @@ case ${1:-} in
     sweep) shift; exec "${run[@]}" sweep_bf16.py "$@" ;;
     confirm) shift; exec "${run[@]}" confirm_bf16.py "$@" ;;
     gated) shift; exec "${run[@]}" train_gated_bf16.py "$@" ;;
+    small-m) exec "${run[@]}" bench_small_m.py ;;
 esac
 exec "${run[@]}" benchmark.py "$@"

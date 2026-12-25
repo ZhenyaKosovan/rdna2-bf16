@@ -5,15 +5,40 @@ import ctypes as ct
 from functools import cache
 import math
 from pathlib import Path
+import sys
 
 import torch
 import torch.nn.functional as F
+
+import rdna2_ops
 
 
 BF16_KERNELS = {
     "control": "linear.so",
     "reg8x8": "linear_reg8x8.so",
 }
+
+_MODULE_DIR = Path(__file__).resolve().parent
+_BINDING_IDS: dict[str, str] = {}
+
+
+def _binding_id(library_name: str) -> str:
+    bid = _BINDING_IDS.get(library_name)
+    if bid is None:
+        # Resolve _load dynamically from module globals so unittest.mock.patch works
+        # even when this module is loaded outside sys.modules (e.g. sweep_bf16.build).
+        mod_globals = globals()
+        bid = rdna2_ops.register_binding(
+            _MODULE_DIR / library_name,
+            lambda dev, sym, lib=library_name, g=mod_globals: g["_load"](dev, sym, lib),
+        )
+        _BINDING_IDS[library_name] = bid
+    return bid
+
+
+# Pre-register known kernel bindings outside any compiled forward path.
+for _lib_name in BF16_KERNELS.values():
+    _binding_id(_lib_name)
 
 
 @cache
@@ -167,12 +192,23 @@ def _device_supported(device_index):
     return "6700S" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx1030"
 
 
+_SUPPORTED_DEVICES = frozenset(
+    i for i in range(torch.cuda.device_count()) if _device_supported(i)
+) if (torch.version.hip and torch.cuda.is_available()) else frozenset()
+
+
 def _training_unsupported_reason(x, weight, bias, dtype, *, allow_nd=False, allow_unaligned_m=False):
     """Return a short reason string if operands violate the tiled training contract."""
-    if not torch.version.hip or not x.is_cuda or x.device.index != torch.cuda.current_device():
+    if not torch.version.hip or not x.is_cuda:
         return "unsupported_device"
-    if not _device_supported(x.device.index):
-        return "unsupported_device"
+    compiling = torch.compiler.is_compiling()
+    dev_idx = x.device.index
+    if compiling:
+        if dev_idx not in _SUPPORTED_DEVICES:
+            return "unsupported_device"
+    else:
+        if dev_idx != torch.cuda.current_device() or not _device_supported(dev_idx):
+            return "unsupported_device"
     if (x.ndim < 2 if allow_nd else x.ndim != 2) or weight.ndim != 2 or x.shape[-1] != weight.shape[1]:
         return "unsupported_shape"
     k = x.shape[-1]
@@ -194,13 +230,16 @@ def _training_unsupported_reason(x, weight, bias, dtype, *, allow_nd=False, allo
     for t in (x, weight, bias):
         if t is None:
             continue
-        if t.layout != torch.strided or t.device != x.device or t.is_neg():
+        if t.layout != torch.strided or t.device != x.device:
+            return "unsupported_layout"
+        if not compiling and t.is_neg():
             return "unsupported_layout"
         if t.dtype != dtype and not (amp and t.dtype == torch.float32):
             return "unsupported_dtype"
-    for t in (x, weight):
-        if t.dtype == dtype and t.is_contiguous() and t.data_ptr() % 16:
-            return "misaligned_buffer"
+    if not compiling:
+        for t in (x, weight):
+            if t.dtype == dtype and t.is_contiguous() and t.data_ptr() % 16:
+                return "misaligned_buffer"
     return None
 
 
@@ -225,9 +264,12 @@ def _training_linear(x, weight, bias, backward_impl, dtype, library_name="linear
     reason = _training_unsupported_reason(x, weight, bias, dtype, allow_nd=allow_nd)
     if reason is not None:
         raise ValueError(f"unsupported {dtype} training operands: {reason}")
-    # Cast and flatten outside the Function so autograd restores FP32 master gradients and N-D shapes.
+    # Cast and flatten outside the op so autograd restores FP32 master gradients and N-D shapes.
     x2, w2, b2, lead_shape = _prepare_bf16_2d(x, weight, bias, dtype)
-    y2 = _TiledLinear.apply(x2, w2, b2, backward_impl, library_name)
+    if dtype == torch.bfloat16:
+        y2 = rdna2_ops.bf16_forward_op(x2, w2, b2, _BINDING_IDS[library_name], backward_impl)
+    else:
+        y2 = _TiledLinear.apply(x2, w2, b2, backward_impl, library_name)
     return y2 if len(lead_shape) == 1 else y2.reshape(*lead_shape, weight.shape[0])
 
 
@@ -304,18 +346,21 @@ class DispatchLinear(torch.nn.Linear):
         )
 
     def forward(self, input):
+        compiling = torch.compiler.is_compiling()
         if self.policy == "stock":
             out = F.linear(input, self.weight, self.bias)
-            self.stock_calls += 1
-            self.intentional_stock_calls += 1
+            if not compiling:
+                self.stock_calls += 1
+                self.intentional_stock_calls += 1
             return out
         reason = self.unsupported_reason(input)
         if reason is not None:
             if self.policy == "strict":
                 raise ValueError(f"DispatchLinear strict rejection: {reason}")
             out = F.linear(input, self.weight, self.bias)
-            self.fallback_counts[reason] += 1
-            self.stock_calls += 1
+            if not compiling:
+                self.fallback_counts[reason] += 1
+                self.stock_calls += 1
             return out
         if self.adapter is not None:
             out = self.adapter(input, self.weight, self.bias, backward_impl=self.backward_impl)
@@ -324,7 +369,8 @@ class DispatchLinear(torch.nn.Linear):
                 input, self.weight, self.bias,
                 backward_impl=self.backward_impl, kernel=self.kernel,
             )
-        self.adapter_calls += 1
+        if not compiling:
+            self.adapter_calls += 1
         return out
 
 
