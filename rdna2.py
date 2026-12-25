@@ -408,32 +408,57 @@ class DispatchLinear(torch.nn.Linear):
         return out
 
 
+_DISPATCH_ATTRS = frozenset({
+    "policy", "kernel", "adapter", "backward_impl", "tail_mode",
+    "adapter_calls", "padded_calls", "padded_rows",
+    "stock_calls", "intentional_stock_calls", "fallback_counts",
+})
+
+
 def _collect_module_paths(root):
-    """Duplicate-aware traversal mapping id(mod) -> (mod, [qualified_paths])."""
+    """Duplicate-aware DAG traversal mapping id(mod) -> (mod, [qualified_paths]).
+
+    Preserves legitimate shared-module aliases while guarding against cycles.
+    """
     entries = {}
+    active = set()
 
     def visit(mod, path):
         mid = id(mod)
+        if mid in active:
+            return
         if mid not in entries:
             entries[mid] = [mod, []]
         entries[mid][1].append(path)
-        for name, child in mod._modules.items():
-            if child is None:
-                continue
-            child_path = f"{path}.{name}" if path else name
-            visit(child, child_path)
+        active.add(mid)
+        try:
+            for name, child in mod._modules.items():
+                if child is None:
+                    continue
+                child_path = f"{path}.{name}" if path else name
+                visit(child, child_path)
+        finally:
+            active.remove(mid)
 
     visit(root, "")
     return entries
 
 
 def _is_plain_linear(mod):
-    """True only for exact torch.nn.Linear without overridden forward or weight_norm hooks."""
+    """True only for exact torch.nn.Linear safe to promote in-place without collisions."""
     if type(mod) is not torch.nn.Linear:
         return False
     if "forward" in mod.__dict__:
         return False
     if "weight_g" in mod._parameters or "weight_v" in mod._parameters:
+        return False
+    existing = (
+        set(mod.__dict__.keys())
+        | set(mod._parameters.keys())
+        | set(mod._buffers.keys())
+        | set(mod._modules.keys())
+    )
+    if existing & _DISPATCH_ATTRS:
         return False
     return True
 
@@ -446,9 +471,12 @@ def replace_linear(model, *, kernel="reg8x8", policy="auto", backward_impl="dire
     optimizer references), module identity, hooks, training mode, and
     state_dict keys. Skips subclasses (LoRA, quantized, LazyLinear, existing
     BF16Linear/DispatchLinear), modules with custom instance forward methods,
-    weight-normed linears, and any module matching skip_names (including all
-    aliases of a shared skipped instance). Idempotent; returns model.
+    weight-normed linears, modules with conflicting attribute/child names, and
+    any module matching skip_names (including all aliases of a shared skipped
+    instance). Idempotent; returns model.
     """
+    if isinstance(skip_names, (str, bytes)):
+        raise TypeError("skip_names must be an iterable of qualified names, not a bare string")
     if policy not in ("stock", "strict", "auto"):
         raise ValueError("policy must be 'stock', 'strict', or 'auto'")
     if kernel not in BF16_KERNELS:

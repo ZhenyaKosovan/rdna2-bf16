@@ -30,6 +30,55 @@ class BF16CompileAndOpsTests(unittest.TestCase):
             test_utils=("test_schema", "test_faketensor"),
         )
 
+    def test_direct_custom_op_validation_and_binding_immutability(self):
+        from pathlib import Path
+        binding = rdna2._BINDING_IDS["linear.so"]
+        x = torch.randn((64, 64), dtype=torch.bfloat16, device="cuda")
+        w = torch.randn((128, 64), dtype=torch.bfloat16, device="cuda")
+        dy = torch.randn((64, 128), dtype=torch.bfloat16, device="cuda")
+
+        # Direct custom_op calls must validate operands BEFORE touching _load
+        load_hits = []
+        with patch.object(rdna2, "_load", side_effect=lambda *a, **kw: load_hits.append(a)):
+            # Invalid dtype
+            with self.assertRaises(ValueError):
+                rdna2_ops.bf16_forward_op(x.float(), w, None, binding, "direct")
+            # Invalid shape / unaligned dims
+            with self.assertRaises(ValueError):
+                rdna2_ops.bf16_forward_op(x[:32], w, None, binding, "direct")
+            # Invalid bias shape
+            with self.assertRaises(ValueError):
+                rdna2_ops.bf16_forward_op(x, w, torch.zeros(64, dtype=torch.bfloat16, device="cuda"), binding, "direct")
+            # Invalid backward_impl caught at forward time
+            with self.assertRaises(ValueError):
+                rdna2_ops.bf16_forward_op(x, w, None, binding, "bogus")
+            # Invalid dY shape in backward
+            with self.assertRaises(ValueError):
+                rdna2_ops.bf16_backward_op(x, w, dy[:, :64], True, True, binding, "direct")
+            # Misaligned contiguous buffer rejected BEFORE _load
+            shifted = torch.zeros(4097, dtype=torch.bfloat16, device="cuda")[1:].view(64, 64)
+            with self.assertRaises(ValueError):
+                rdna2_ops.bf16_forward_op(shifted, w, None, binding, "direct")
+            # Device mismatch rejected (simulated current_device != x.device.index)
+            with patch.object(torch.cuda, "current_device", return_value=99):
+                with self.assertRaises(ValueError):
+                    rdna2_ops.bf16_forward_op(x, w, None, binding, "direct")
+        self.assertEqual(load_hits, [])
+
+        # PyTorch's Neg dispatch key materializes lazy negation safely before entering the op
+        y_pos = rdna2_ops.bf16_forward_op(x, w, None, binding, "direct")
+        y_neg = rdna2_ops.bf16_forward_op(torch._neg_view(x), w, None, binding, "direct")
+        self.assertTrue(torch.equal(y_neg, -y_pos))
+
+        # Duplicate binding registration with a different loader must raise ValueError
+        fake_path = Path("/tmp/rdna2_dup_binding_test_nonexistent.so")
+        bid = rdna2_ops.register_binding(fake_path, lambda d, s: None)
+        try:
+            with self.assertRaises(ValueError):
+                rdna2_ops.register_binding(fake_path, lambda d, s: "other")
+        finally:
+            rdna2_ops.unregister_binding(bid)
+
     def test_first_order_only_rejects_second_order(self):
         x = torch.randn((64, 64), dtype=torch.bfloat16, device="cuda", requires_grad=True)
         w = torch.randn((64, 64), dtype=torch.bfloat16, device="cuda", requires_grad=True)
@@ -139,20 +188,39 @@ class BF16CompileAndOpsTests(unittest.TestCase):
         self.assertEqual(y_bad.shape, (60, 128))
         self.assertEqual(loaded, [])
 
-        # Opt-in tail_mode="pad" compiles fullgraph=True on irregular M=70 and invokes linear_reg8x8.so
-        pad_layer = DispatchLinear(
+        # Opt-in tail_mode="pad" compiles fullgraph=True on irregular M=70, invokes linear_reg8x8.so,
+        # and matches eager output and gradients exactly.
+        pad_eager = DispatchLinear(
             64, 128, bias=True, policy="auto", kernel="reg8x8", tail_mode="pad", device="cuda"
         )
-        compiled_pad = torch.compile(pad_layer, backend="aot_eager", fullgraph=True)
+        pad_comp = DispatchLinear(
+            64, 128, bias=True, policy="auto", kernel="reg8x8", tail_mode="pad", device="cuda"
+        )
+        pad_comp.load_state_dict(pad_eager.state_dict(), strict=True)
+        compiled_pad = torch.compile(pad_comp, backend="aot_eager", fullgraph=True)
         loaded.clear()
+        x_e = torch.randn((2, 35, 64), device="cuda", requires_grad=True)
+        x_c = x_e.detach().clone().requires_grad_()
+        dy_p = torch.randn((2, 35, 128), dtype=torch.bfloat16, device="cuda")
         with patch.object(rdna2, "_load", side_effect=spy):
-            x_pad = torch.randn((2, 35, 64), device="cuda", requires_grad=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                y_pad = compiled_pad(x_pad)
-                y_pad.float().square().mean().backward()
-        self.assertEqual(y_pad.shape, (2, 35, 128))
+                y_e = pad_eager(x_e)
+                y_c = compiled_pad(x_c)
+            g_e = torch.autograd.grad(y_e, (x_e, *pad_eager.parameters()), dy_p)
+            g_c = torch.autograd.grad(y_c, (x_c, *pad_comp.parameters()), dy_p)
+        self.assertEqual(y_c.shape, (2, 35, 128))
+        self.assertTrue(torch.equal(y_e, y_c))
+        for a, b in zip(g_e, g_c, strict=True):
+            self.assertTrue(torch.equal(a, b))
         self.assertIn(("bf16_train_forward", "linear_reg8x8.so"), loaded)
         self.assertIn(("bf16_backward", "linear_reg8x8.so"), loaded)
+
+        # Compiled misaligned contiguous BF16 input raises authoritatively inside custom_op
+        bf_layer = DispatchLinear(64, 128, bias=False, policy="auto", kernel="reg8x8", device="cuda").bfloat16()
+        comp_bf = torch.compile(bf_layer, backend="aot_eager", fullgraph=True)
+        shifted = torch.zeros(4097, dtype=torch.bfloat16, device="cuda")[1:].view(64, 64)
+        with self.assertRaises(ValueError):
+            comp_bf(shifted)
 
     def test_isolated_candidate_binding_does_not_clobber_control(self):
         # Loading an isolated candidate copy of rdna2.py must register its own distinct

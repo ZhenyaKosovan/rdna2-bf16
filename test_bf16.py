@@ -373,6 +373,40 @@ class BF16TrainingTests(unittest.TestCase):
         self.assertIsInstance(bare, DispatchLinear)
         self.assertIs(bare.weight, bare_w)
 
+        # Bare string skip_names rejected
+        with self.assertRaises(TypeError):
+            replace_linear(m, kernel="control", skip_names="lm_head")
+
+        # Conflicting attributes/submodules on plain nn.Linear are skipped without mutation
+        m_attr = torch.nn.Linear(64, 64).cuda()
+        m_attr.kernel = "custom_meta"
+        replace_linear(m_attr, kernel="control")
+        self.assertIs(type(m_attr), torch.nn.Linear)
+        self.assertEqual(m_attr.kernel, "custom_meta")
+
+        m_child = torch.nn.Linear(64, 64).cuda()
+        m_child.adapter = torch.nn.Identity()
+        replace_linear(m_child, kernel="control")
+        self.assertIs(type(m_child), torch.nn.Linear)
+        self.assertIsInstance(m_child.adapter, torch.nn.Identity)
+
+        # Converted shared aliases are counted once and report their aliases list
+        class SharedConverted(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = torch.nn.Linear(64, 64, bias=False)
+                self.b = self.a
+
+        sc = SharedConverted().cuda()
+        replace_linear(sc, kernel="control")
+        self.assertIs(sc.a, sc.b)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            sc.a(torch.randn((64, 64), device="cuda"))
+            sc.b(torch.randn((64, 64), device="cuda"))
+        sc_sum = dispatch_summary(sc)
+        self.assertEqual(sc_sum["adapter_calls"], 2)
+        self.assertEqual(sc_sum["by_module"]["a"]["aliases"], ["a", "b"])
+
     def test_tail_mode_pad_2d_3d_bias_and_fallback(self):
         rng = torch.Generator().manual_seed(1769)
         for shape in ((70, 64), (2, 35, 64)):
@@ -409,13 +443,39 @@ class BF16TrainingTests(unittest.TestCase):
         self.assertEqual(aligned.padded_calls, 0)
         self.assertEqual(aligned.padded_rows, 0)
 
-        # Unaligned N still falls back to stock cleanly
+        # Unaligned N and unaligned K still fall back to stock cleanly
         bad_n = DispatchLinear(64, 100, bias=False, policy="auto", tail_mode="pad", device="cuda")
         with torch.autocast("cuda", dtype=torch.bfloat16):
             bad_n(torch.randn((70, 64), device="cuda"))
         self.assertEqual(bad_n.adapter_calls, 0)
         self.assertEqual(bad_n.padded_calls, 0)
         self.assertEqual(bad_n.fallback_counts["unaligned_tile_dim"], 1)
+
+        bad_k = DispatchLinear(100, 64, bias=False, policy="auto", tail_mode="pad", device="cuda")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            bad_k(torch.randn((70, 100), device="cuda"))
+        self.assertEqual(bad_k.adapter_calls, 0)
+        self.assertEqual(bad_k.fallback_counts["unaligned_tile_dim"], 1)
+
+        # Edge irregular M values: M=1, M=63, M=65
+        for m_edge, exp_pad in ((1, 63), (63, 1), (65, 63)):
+            with self.subTest(m_edge=m_edge):
+                stock_e = torch.nn.Linear(64, 64, bias=True, device="cuda")
+                pad_e = DispatchLinear(64, 64, bias=True, policy="auto", kernel="control",
+                                       tail_mode="pad", device="cuda")
+                pad_e.load_state_dict(stock_e.state_dict(), strict=True)
+                xs = torch.randn((m_edge, 64), device="cuda", requires_grad=True)
+                xp = xs.detach().clone().requires_grad_()
+                dy = torch.randn((m_edge, 64), dtype=torch.bfloat16, device="cuda")
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    ys = stock_e(xs)
+                    yp = pad_e(xp)
+                gs = torch.autograd.grad(ys, (xs, *stock_e.parameters()), dy)
+                gp = torch.autograd.grad(yp, (xp, *pad_e.parameters()), dy)
+                self.assertEqual(pad_e.padded_rows, exp_pad)
+                for ref, act in zip((ys, *gs), (yp, *gp), strict=True):
+                    rel = ((act.float() - ref.float()).norm() / ref.float().norm().clamp_min(1e-12)).item()
+                    self.assertLess(rel, 0.01)
 
         with self.assertRaises(ValueError):
             DispatchLinear(64, 128, tail_mode="invalid")
