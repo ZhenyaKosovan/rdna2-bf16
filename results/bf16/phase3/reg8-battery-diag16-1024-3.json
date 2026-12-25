@@ -1,0 +1,4152 @@
+{
+  "gpu": "AMD Radeon RX 6700S",
+  "arch": "gfx1030",
+  "precision": "bf16",
+  "protocol": "diagnostic_16_steps_per_round",
+  "profile": "quiet",
+  "provenance": {
+    "git_commit": "97aa5bc0b106ab95b0a4b7a4cc0663c5087164ab",
+    "git_dirty": false,
+    "source_sha256": {
+      "linear.hip": "30ae9a8214802af8a4eab4982709685a1777e9afe468aaf9c3a4ce24f4850e80",
+      "rdna2.py": "b002186a7f7e6984d265410c8d59731d32bc0a0269b05658741addbe7048386c",
+      "train_bf16.py": "bbafa167a3c4cad8a35b5401fc8fe2dd0867471a8393f93cd6527dbe3a848aa3",
+      "profile_bf16.py": "65591b6af74a9ff0f9794cc45de0c0a3678ab79a86c9f6606f9fd8116196472a",
+      "profile_report.py": "99680b542797d212c470eda21ebee7b0a0e488ba70f3ab6c4f747ecc9ce00dab",
+      "sweep_bf16.py": "d6d950316f0061edb64066fd7771a8ec13849ee045406fc33d5c0337debb87e4"
+    },
+    "torch": "2.15.0",
+    "hip": "7.15.0",
+    "hipcc_version": "HIP version: 7.16.0-0000000",
+    "ac_online": false
+  },
+  "variant": "reg8",
+  "expected_config": [
+    64,
+    8,
+    4
+  ],
+  "flags": [
+    "-O3",
+    "-Wall",
+    "-Wextra",
+    "-std=c++17",
+    "-fPIC",
+    "-shared",
+    "--offload-arch=gfx1030"
+  ],
+  "candidate_flag": "-DBF16_REG_ROWS=8",
+  "widths": [
+    1024,
+    2048,
+    1024
+  ],
+  "adamw": {
+    "lr": 0.001,
+    "eps": 1e-08
+  },
+  "seed": 1769,
+  "rounds": 8,
+  "warmup": 5,
+  "steps_per_round": 16,
+  "start_order": "control_first",
+  "telemetry_enabled": true,
+  "sample_interval_ms": 5.0,
+  "runs": [
+    {
+      "batch": 1024,
+      "steps_per_round": 16,
+      "preflight_rel_l2": {
+        "control": {
+          "prediction": 0.00018522574100643396,
+          "input": 0.0005764650995843112,
+          "0.weight": 0.0008230862440541387,
+          "0.bias": 0.0005317283794283867,
+          "2.weight": 0.0003272315370850265,
+          "2.bias": 0.00045667646918445826
+        },
+        "candidate": {
+          "prediction": 0.00018522574100643396,
+          "input": 0.0005764650995843112,
+          "0.weight": 0.0008230862440541387,
+          "0.bias": 0.0005317283794283867,
+          "2.weight": 0.0003272315370850265,
+          "2.bias": 0.00045667646918445826
+        }
+      },
+      "preflight_max_rel_l2": {
+        "control": 0.0008230862440541387,
+        "candidate": 0.0008230862440541387
+      },
+      "initial_mse": 1.0306233167648315,
+      "final_mse": {
+        "control": 0.0002935362281277776,
+        "candidate": 0.0002935362281277776
+      },
+      "relative_mse_gap": 0.0,
+      "validation": {
+        "control": {
+          "updates": 133,
+          "final_mse": 0.0002935362281277776,
+          "nonzero_second_moments": {
+            "0.weight": 2097152,
+            "0.bias": 2048,
+            "2.weight": 2097152,
+            "2.bias": 1024
+          }
+        },
+        "candidate": {
+          "updates": 133,
+          "final_mse": 0.0002935362281277776,
+          "nonzero_second_moments": {
+            "0.weight": 2097152,
+            "0.bias": 2048,
+            "2.weight": 2097152,
+            "2.bias": 1024
+          }
+        }
+      },
+      "round_ms": {
+        "control": [
+          6.1782009375,
+          6.6168334375,
+          6.7975210625,
+          6.7757790625,
+          6.7445686875,
+          6.63708075,
+          6.9099825625,
+          6.9031259375
+        ],
+        "candidate": [
+          6.632768375,
+          6.4242930625,
+          6.338493375,
+          6.1906568125,
+          6.2352034375,
+          6.4902354375,
+          6.3498045625,
+          6.2344313125
+        ]
+      },
+      "median_ms": {
+        "control": 6.7601738749999996,
+        "candidate": 6.34414896875
+      },
+      "distribution_ms": {
+        "control": {
+          "min": 6.1782009375,
+          "q1": 6.632018921875,
+          "median": 6.7601738749999996,
+          "q3": 6.823922281250001,
+          "max": 6.9099825625,
+          "iqr": 0.1919033593750008,
+          "spread_pct": 10.824893538703545
+        },
+        "candidate": {
+          "min": 6.1906568125,
+          "q1": 6.23501040625,
+          "median": 6.34414896875,
+          "q3": 6.440778656250001,
+          "max": 6.632768375,
+          "iqr": 0.2057682500000011,
+          "spread_pct": 6.9688080257533755
+        }
+      },
+      "paired_reduction_pct": [
+        -7.357602028462695,
+        2.9098567588055624,
+        6.752868925001598,
+        8.635497772327183,
+        7.552228668736505,
+        2.2124985069678416,
+        8.106793250681221,
+        9.686837978247443
+      ],
+      "paired_reduction_quartiles_pct": {
+        "q1": 2.7355171958461324,
+        "median": 7.152548796869052,
+        "q3": 8.238969381092712
+      },
+      "median_paired_reduction_pct": 7.152548796869052,
+      "step_reduction_pct": 6.1540563000681665,
+      "wins": 7,
+      "hwmon_device": {
+        "hwmon_path": "/sys/class/drm/card1/device/hwmon/hwmon6",
+        "pci_address": "0000:03:00.0",
+        "device_id": "0x73ef",
+        "power_cap_w": 38.0,
+        "sensors": {
+          "sclk_mhz": {
+            "file": "freq1_input",
+            "divisor": 1000000.0
+          },
+          "mclk_mhz": {
+            "file": "freq2_input",
+            "divisor": 1000000.0
+          },
+          "junction_c": {
+            "file": "temp2_input",
+            "divisor": 1000
+          },
+          "power_w": {
+            "file": "power1_average",
+            "divisor": 1000000.0
+          }
+        }
+      },
+      "sampler_health": {
+        "requested_interval_ms": 5.0,
+        "attempted_samples": 370,
+        "successful_samples": 370,
+        "read_errors": 0,
+        "worker_error": null,
+        "interval_median_ms": 4.999265,
+        "interval_p95_ms": 5.0823932,
+        "read_duration_median_ms": 0.7242385,
+        "max_gap_ms": 5.587518
+      },
+      "order_stratified": {
+        "control_first": {
+          "rounds": [
+            0,
+            2,
+            4,
+            6
+          ],
+          "count": 4,
+          "median_paired_reduction_pct": 7.152548796869052,
+          "wins": 3
+        },
+        "candidate_first": {
+          "rounds": [
+            1,
+            3,
+            5,
+            7
+          ],
+          "count": 4,
+          "median_paired_reduction_pct": 5.772677265566372,
+          "wins": 4
+        }
+      },
+      "clock_matched": {
+        "rule": {
+          "version": 2,
+          "sclk_statistic": "time_weighted_mean",
+          "min_samples_per_side": 5,
+          "min_sample_span_fraction": 0.75,
+          "max_sample_gap_ms": 12.0,
+          "max_pair_sclk_diff_pct": 5.0,
+          "min_matched_pairs": 4,
+          "require_both_orders": true
+        },
+        "status": "ok",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "count": 7,
+        "matched_control_first_count": 3,
+        "matched_candidate_first_count": 4,
+        "median_ms": {
+          "control": 6.7757790625,
+          "candidate": 6.338493375
+        },
+        "step_reduction_pct": 6.453659180242788,
+        "median_paired_reduction_pct": 7.552228668736505,
+        "wins": 7,
+        "pair_diagnostics": [
+          {
+            "round": 0,
+            "control_first": true,
+            "control_samples": 20,
+            "candidate_samples": 21,
+            "control_sclk_mhz": 2390.8575510584824,
+            "candidate_sclk_mhz": 2011.681184139167,
+            "pair_sclk_diff_pct": 15.859429465023798,
+            "pair_sclk_signed_diff_pct": -15.859429465023798,
+            "pair_power_diff_w": 6.0,
+            "pair_mclk_diff_mhz": 0.0,
+            "pair_junction_diff_c": -1.0,
+            "paired_reduction_pct": -7.357602028462695,
+            "matched": false,
+            "reasons": [
+              "pair_clock_mismatch"
+            ]
+          },
+          {
+            "round": 1,
+            "control_first": false,
+            "control_samples": 21,
+            "candidate_samples": 21,
+            "control_sclk_mhz": 2116.0997524275804,
+            "candidate_sclk_mhz": 2077.8460447177504,
+            "pair_sclk_diff_pct": 1.8077459564912055,
+            "pair_sclk_signed_diff_pct": -1.8077459564912055,
+            "pair_power_diff_w": -2.0,
+            "pair_mclk_diff_mhz": 0.0,
+            "pair_junction_diff_c": -1.0,
+            "paired_reduction_pct": 2.9098567588055624,
+            "matched": true,
+            "reasons": []
+          },
+          {
+            "round": 2,
+            "control_first": true,
+            "control_samples": 22,
+            "candidate_samples": 20,
+            "control_sclk_mhz": 2117.9247972673825,
+            "candidate_sclk_mhz": 2093.4435847359014,
+            "pair_sclk_diff_pct": 1.1559056564740913,
+            "pair_sclk_signed_diff_pct": -1.1559056564740913,
+            "pair_power_diff_w": -2.0,
+            "pair_mclk_diff_mhz": 0.0,
+            "pair_junction_diff_c": -1.5,
+            "paired_reduction_pct": 6.752868925001598,
+            "matched": true,
+            "reasons": []
+          },
+          {
+            "round": 3,
+            "control_first": false,
+            "control_samples": 22,
+            "candidate_samples": 20,
+            "control_sclk_mhz": 2125.6527278957938,
+            "candidate_sclk_mhz": 2154.4806549390696,
+            "pair_sclk_diff_pct": 1.3380452953796016,
+            "pair_sclk_signed_diff_pct": 1.3561917553585021,
+            "pair_power_diff_w": -1.0,
+            "pair_mclk_diff_mhz": 0.0,
+            "pair_junction_diff_c": -1.0,
+            "paired_reduction_pct": 8.635497772327183,
+            "matched": true,
+            "reasons": []
+          },
+          {
+            "round": 4,
+            "control_first": true,
+            "control_samples": 21,
+            "candidate_samples": 20,
+            "control_sclk_mhz": 2055.925856047457,
+            "candidate_sclk_mhz": 2163.6141561945205,
+            "pair_sclk_diff_pct": 4.97724142905737,
+            "pair_sclk_signed_diff_pct": 5.237946681311545,
+            "pair_power_diff_w": 1.5,
+            "pair_mclk_diff_mhz": 0.0,
+            "pair_junction_diff_c": 3.0,
+            "paired_reduction_pct": 7.552228668736505,
+            "matched": true,
+            "reasons": []
+          },
+          {
+            "round": 5,
+            "control_first": false,
+            "control_samples": 21,
+            "candidate_samples": 21,
+            "control_sclk_mhz": 2087.6822366835663,
+            "candidate_sclk_mhz": 2077.737919010329,
+            "pair_sclk_diff_pct": 0.4763329159247318,
+            "pair_sclk_signed_diff_pct": -0.4763329159247318,
+            "pair_power_diff_w": 1.0,
+            "pair_mclk_diff_mhz": 0.0,
+            "pair_junction_diff_c": -1.0,
+            "paired_reduction_pct": 2.2124985069678416,
+            "matched": true,
+            "reasons": []
+          },
+          {
+            "round": 6,
+            "control_first": true,
+            "control_samples": 22,
+            "candidate_samples": 21,
+            "control_sclk_mhz": 2085.9393575000895,
+            "candidate_sclk_mhz": 2071.412152551595,
+            "pair_sclk_diff_pct": 0.6964346732449843,
+            "pair_sclk_signed_diff_pct": -0.6964346732449843,
+            "pair_power_diff_w": -2.0,
+            "pair_mclk_diff_mhz": 0.0,
+            "pair_junction_diff_c": -2.0,
+            "paired_reduction_pct": 8.106793250681221,
+            "matched": true,
+            "reasons": []
+          },
+          {
+            "round": 7,
+            "control_first": false,
+            "control_samples": 22,
+            "candidate_samples": 20,
+            "control_sclk_mhz": 2068.942919011104,
+            "candidate_sclk_mhz": 2147.019459013029,
+            "pair_sclk_diff_pct": 3.636508261448932,
+            "pair_sclk_signed_diff_pct": 3.773740652025496,
+            "pair_power_diff_w": 0.5,
+            "pair_mclk_diff_mhz": 0.0,
+            "pair_junction_diff_c": 0.0,
+            "paired_reduction_pct": 9.686837978247443,
+            "matched": true,
+            "reasons": []
+          }
+        ]
+      },
+      "round_telemetry": [
+        {
+          "round": 0,
+          "backend": "control",
+          "order_in_round": 0,
+          "start_ns": 175056252,
+          "end_ns": 273907467,
+          "step_ms": 6.1782009375,
+          "samples": 20,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9579720795541057,
+          "first_sample_offset_ms": 0.5932025,
+          "last_sample_offset_ms": 3.5613085,
+          "max_sample_gap_ms": 5.1021235,
+          "sclk_median_mhz": 2395.5,
+          "sclk_mean_mhz": 2388.95,
+          "sclk_time_weighted_mean_mhz": 2390.8575510584824,
+          "sclk_std_mhz": 20.284168703695993,
+          "sclk_p10_mhz": 2372.9,
+          "sclk_p90_mhz": 2401.2,
+          "sclk_min_mhz": 2309.0,
+          "sclk_max_mhz": 2403.0,
+          "sclk_spread_mhz": 94.0,
+          "sclk_spread_pct": 3.924024212064287,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 61.0,
+          "power_min_w": 44.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 80.0,
+          "junction_min_c": 76.0,
+          "junction_max_c": 83.0
+        },
+        {
+          "round": 0,
+          "backend": "candidate",
+          "order_in_round": 1,
+          "start_ns": 273915712,
+          "end_ns": 380040006,
+          "step_ms": 6.632768375,
+          "samples": 21,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9396325406885628,
+          "first_sample_offset_ms": 1.8350465,
+          "last_sample_offset_ms": 4.5714075,
+          "max_sample_gap_ms": 5.262799,
+          "sclk_median_mhz": 2113.0,
+          "sclk_mean_mhz": 2016.095238095238,
+          "sclk_time_weighted_mean_mhz": 2011.681184139167,
+          "sclk_std_mhz": 331.03069987999385,
+          "sclk_p10_mhz": 1521.0,
+          "sclk_p90_mhz": 2386.0,
+          "sclk_min_mhz": 1483.0,
+          "sclk_max_mhz": 2395.0,
+          "sclk_spread_mhz": 912.0,
+          "sclk_spread_pct": 43.16138192143871,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 67.0,
+          "power_min_w": 62.0,
+          "power_max_w": 71.0,
+          "junction_median_c": 79.0,
+          "junction_min_c": 75.0,
+          "junction_max_c": 82.0
+        },
+        {
+          "round": 1,
+          "backend": "candidate",
+          "order_in_round": 0,
+          "start_ns": 380070774,
+          "end_ns": 482859463,
+          "step_ms": 6.4242930625,
+          "samples": 21,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9685533346961941,
+          "first_sample_offset_ms": 0.8270555,
+          "last_sample_offset_ms": 2.405306,
+          "max_sample_gap_ms": 5.090466,
+          "sclk_median_mhz": 1994.0,
+          "sclk_mean_mhz": 2072.5238095238096,
+          "sclk_time_weighted_mean_mhz": 2077.8460447177504,
+          "sclk_std_mhz": 193.63554845013033,
+          "sclk_p10_mhz": 1846.0,
+          "sclk_p90_mhz": 2348.0,
+          "sclk_min_mhz": 1801.0,
+          "sclk_max_mhz": 2377.0,
+          "sclk_spread_mhz": 576.0,
+          "sclk_spread_pct": 28.886659979939818,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 68.0,
+          "power_min_w": 66.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 80.0,
+          "junction_min_c": 77.0,
+          "junction_max_c": 83.0
+        },
+        {
+          "round": 1,
+          "backend": "control",
+          "order_in_round": 1,
+          "start_ns": 482865274,
+          "end_ns": 588734609,
+          "step_ms": 6.6168334375,
+          "samples": 21,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9428211105699303,
+          "first_sample_offset_ms": 2.814427,
+          "last_sample_offset_ms": 3.239064,
+          "max_sample_gap_ms": 5.318564,
+          "sclk_median_mhz": 2167.0,
+          "sclk_mean_mhz": 2118.8571428571427,
+          "sclk_time_weighted_mean_mhz": 2116.0997524275804,
+          "sclk_std_mhz": 206.3892036937992,
+          "sclk_p10_mhz": 1808.0,
+          "sclk_p90_mhz": 2351.0,
+          "sclk_min_mhz": 1770.0,
+          "sclk_max_mhz": 2369.0,
+          "sclk_spread_mhz": 599.0,
+          "sclk_spread_pct": 27.64190124596216,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 70.0,
+          "power_min_w": 67.0,
+          "power_max_w": 73.0,
+          "junction_median_c": 81.0,
+          "junction_min_c": 78.0,
+          "junction_max_c": 86.0
+        },
+        {
+          "round": 2,
+          "backend": "control",
+          "order_in_round": 0,
+          "start_ns": 588746812,
+          "end_ns": 697507149,
+          "step_ms": 6.7975210625,
+          "samples": 22,
+          "clock_valid": true,
+          "sample_span_fraction": 0.964526360377129,
+          "first_sample_offset_ms": 1.809223,
+          "last_sample_offset_ms": 2.048902,
+          "max_sample_gap_ms": 5.321469,
+          "sclk_median_mhz": 2129.0,
+          "sclk_mean_mhz": 2116.090909090909,
+          "sclk_time_weighted_mean_mhz": 2117.9247972673825,
+          "sclk_std_mhz": 165.25652485836818,
+          "sclk_p10_mhz": 1897.6,
+          "sclk_p90_mhz": 2322.6,
+          "sclk_min_mhz": 1871.0,
+          "sclk_max_mhz": 2348.0,
+          "sclk_spread_mhz": 477.0,
+          "sclk_spread_pct": 22.404884922498827,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 71.0,
+          "power_min_w": 68.0,
+          "power_max_w": 73.0,
+          "junction_median_c": 83.0,
+          "junction_min_c": 79.0,
+          "junction_max_c": 87.0
+        },
+        {
+          "round": 2,
+          "backend": "candidate",
+          "order_in_round": 1,
+          "start_ns": 697511598,
+          "end_ns": 798927492,
+          "step_ms": 6.338493375,
+          "samples": 20,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9341752191229513,
+          "first_sample_offset_ms": 3.195372,
+          "last_sample_offset_ms": 3.480307,
+          "max_sample_gap_ms": 5.1668595,
+          "sclk_median_mhz": 2061.0,
+          "sclk_mean_mhz": 2086.0,
+          "sclk_time_weighted_mean_mhz": 2093.4435847359014,
+          "sclk_std_mhz": 183.38838567368435,
+          "sclk_p10_mhz": 1885.1,
+          "sclk_p90_mhz": 2347.0,
+          "sclk_min_mhz": 1847.0,
+          "sclk_max_mhz": 2374.0,
+          "sclk_spread_mhz": 527.0,
+          "sclk_spread_pct": 25.57011159631247,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 69.0,
+          "power_min_w": 67.0,
+          "power_max_w": 73.0,
+          "junction_median_c": 81.5,
+          "junction_min_c": 79.0,
+          "junction_max_c": 85.0
+        },
+        {
+          "round": 3,
+          "backend": "candidate",
+          "order_in_round": 0,
+          "start_ns": 798939534,
+          "end_ns": 897990043,
+          "step_ms": 6.1906568125,
+          "samples": 20,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9572244399067147,
+          "first_sample_offset_ms": 1.7224355,
+          "last_sample_offset_ms": 2.5145055,
+          "max_sample_gap_ms": 5.219373,
+          "sclk_median_mhz": 2202.5,
+          "sclk_mean_mhz": 2159.5,
+          "sclk_time_weighted_mean_mhz": 2154.4806549390696,
+          "sclk_std_mhz": 173.79283644615506,
+          "sclk_p10_mhz": 1887.3,
+          "sclk_p90_mhz": 2356.4,
+          "sclk_min_mhz": 1868.0,
+          "sclk_max_mhz": 2363.0,
+          "sclk_spread_mhz": 495.0,
+          "sclk_spread_pct": 22.474460839954595,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 70.0,
+          "power_min_w": 68.0,
+          "power_max_w": 73.0,
+          "junction_median_c": 83.0,
+          "junction_min_c": 79.0,
+          "junction_max_c": 85.0
+        },
+        {
+          "round": 3,
+          "backend": "control",
+          "order_in_round": 1,
+          "start_ns": 897996906,
+          "end_ns": 1006409371,
+          "step_ms": 6.7757790625,
+          "samples": 22,
+          "clock_valid": true,
+          "sample_span_fraction": 0.965748786359576,
+          "first_sample_offset_ms": 2.741736,
+          "last_sample_offset_ms": 0.9715225,
+          "max_sample_gap_ms": 5.289369,
+          "sclk_median_mhz": 2131.0,
+          "sclk_mean_mhz": 2123.181818181818,
+          "sclk_time_weighted_mean_mhz": 2125.6527278957938,
+          "sclk_std_mhz": 152.82480651910967,
+          "sclk_p10_mhz": 1927.3,
+          "sclk_p90_mhz": 2316.4,
+          "sclk_min_mhz": 1873.0,
+          "sclk_max_mhz": 2352.0,
+          "sclk_spread_mhz": 479.0,
+          "sclk_spread_pct": 22.477709995307368,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 71.0,
+          "power_min_w": 68.0,
+          "power_max_w": 73.0,
+          "junction_median_c": 84.0,
+          "junction_min_c": 81.0,
+          "junction_max_c": 86.0
+        },
+        {
+          "round": 4,
+          "backend": "control",
+          "order_in_round": 0,
+          "start_ns": 1006423036,
+          "end_ns": 1114336135,
+          "step_ms": 6.7445686875,
+          "samples": 21,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9254934426449934,
+          "first_sample_offset_ms": 4.0708445,
+          "last_sample_offset_ms": 3.969389,
+          "max_sample_gap_ms": 5.4197535,
+          "sclk_median_mhz": 2001.0,
+          "sclk_mean_mhz": 2055.285714285714,
+          "sclk_time_weighted_mean_mhz": 2055.925856047457,
+          "sclk_std_mhz": 189.01149948819386,
+          "sclk_p10_mhz": 1828.0,
+          "sclk_p90_mhz": 2314.0,
+          "sclk_min_mhz": 1796.0,
+          "sclk_max_mhz": 2359.0,
+          "sclk_spread_mhz": 563.0,
+          "sclk_spread_pct": 28.135932033983007,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 69.0,
+          "power_min_w": 68.0,
+          "power_max_w": 73.0,
+          "junction_median_c": 82.0,
+          "junction_min_c": 81.0,
+          "junction_max_c": 87.0
+        },
+        {
+          "round": 4,
+          "backend": "candidate",
+          "order_in_round": 1,
+          "start_ns": 1114341805,
+          "end_ns": 1214105060,
+          "step_ms": 6.2352034375,
+          "samples": 20,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9504954855372352,
+          "first_sample_offset_ms": 1.2513265,
+          "last_sample_offset_ms": 3.687405,
+          "max_sample_gap_ms": 5.1809155,
+          "sclk_median_mhz": 2246.5,
+          "sclk_mean_mhz": 2170.15,
+          "sclk_time_weighted_mean_mhz": 2163.6141561945205,
+          "sclk_std_mhz": 166.5182497505904,
+          "sclk_p10_mhz": 1918.2,
+          "sclk_p90_mhz": 2333.3,
+          "sclk_min_mhz": 1885.0,
+          "sclk_max_mhz": 2360.0,
+          "sclk_spread_mhz": 475.0,
+          "sclk_spread_pct": 21.14400178054752,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 70.5,
+          "power_min_w": 68.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 85.0,
+          "junction_min_c": 81.0,
+          "junction_max_c": 87.0
+        },
+        {
+          "round": 5,
+          "backend": "candidate",
+          "order_in_round": 0,
+          "start_ns": 1214112313,
+          "end_ns": 1317956080,
+          "step_ms": 6.4902354375,
+          "samples": 21,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9592196852797145,
+          "first_sample_offset_ms": 1.63704,
+          "last_sample_offset_ms": 2.5977415,
+          "max_sample_gap_ms": 5.2074905,
+          "sclk_median_mhz": 2028.0,
+          "sclk_mean_mhz": 2074.5714285714284,
+          "sclk_time_weighted_mean_mhz": 2077.737919010329,
+          "sclk_std_mhz": 177.619328481841,
+          "sclk_p10_mhz": 1871.0,
+          "sclk_p90_mhz": 2334.0,
+          "sclk_min_mhz": 1846.0,
+          "sclk_max_mhz": 2363.0,
+          "sclk_spread_mhz": 517.0,
+          "sclk_spread_pct": 25.4930966469428,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 70.0,
+          "power_min_w": 67.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 82.0,
+          "junction_min_c": 80.0,
+          "junction_max_c": 87.0
+        },
+        {
+          "round": 5,
+          "backend": "control",
+          "order_in_round": 1,
+          "start_ns": 1317959877,
+          "end_ns": 1424153169,
+          "step_ms": 6.63708075,
+          "samples": 21,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9408615094068277,
+          "first_sample_offset_ms": 2.5402335,
+          "last_sample_offset_ms": 3.7398775,
+          "max_sample_gap_ms": 5.3152225,
+          "sclk_median_mhz": 2099.0,
+          "sclk_mean_mhz": 2089.6666666666665,
+          "sclk_time_weighted_mean_mhz": 2087.6822366835663,
+          "sclk_std_mhz": 185.97729849515386,
+          "sclk_p10_mhz": 1842.0,
+          "sclk_p90_mhz": 2322.0,
+          "sclk_min_mhz": 1799.0,
+          "sclk_max_mhz": 2346.0,
+          "sclk_spread_mhz": 547.0,
+          "sclk_spread_pct": 26.060028585040495,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 69.0,
+          "power_min_w": 67.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 83.0,
+          "junction_min_c": 80.0,
+          "junction_max_c": 87.0
+        },
+        {
+          "round": 6,
+          "backend": "control",
+          "order_in_round": 0,
+          "start_ns": 1424160092,
+          "end_ns": 1534719813,
+          "step_ms": 6.9099825625,
+          "samples": 22,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9496118753772904,
+          "first_sample_offset_ms": 1.250876,
+          "last_sample_offset_ms": 4.320021,
+          "max_sample_gap_ms": 5.089249,
+          "sclk_median_mhz": 2093.0,
+          "sclk_mean_mhz": 2085.5454545454545,
+          "sclk_time_weighted_mean_mhz": 2085.9393575000895,
+          "sclk_std_mhz": 196.8783028058259,
+          "sclk_p10_mhz": 1831.1,
+          "sclk_p90_mhz": 2339.7000000000003,
+          "sclk_min_mhz": 1787.0,
+          "sclk_max_mhz": 2353.0,
+          "sclk_spread_mhz": 566.0,
+          "sclk_spread_pct": 27.042522694696608,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 70.0,
+          "power_min_w": 66.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 84.0,
+          "junction_min_c": 81.0,
+          "junction_max_c": 87.0
+        },
+        {
+          "round": 6,
+          "backend": "candidate",
+          "order_in_round": 1,
+          "start_ns": 1534725093,
+          "end_ns": 1636321966,
+          "step_ms": 6.3498045625,
+          "samples": 21,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9813488993898464,
+          "first_sample_offset_ms": 1.032271,
+          "last_sample_offset_ms": 0.8626225,
+          "max_sample_gap_ms": 5.13792,
+          "sclk_median_mhz": 2045.0,
+          "sclk_mean_mhz": 2065.5714285714284,
+          "sclk_time_weighted_mean_mhz": 2071.412152551595,
+          "sclk_std_mhz": 198.80441966644395,
+          "sclk_p10_mhz": 1819.0,
+          "sclk_p90_mhz": 2336.0,
+          "sclk_min_mhz": 1761.0,
+          "sclk_max_mhz": 2367.0,
+          "sclk_spread_mhz": 606.0,
+          "sclk_spread_pct": 29.633251833740832,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 68.0,
+          "power_min_w": 66.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 82.0,
+          "junction_min_c": 81.0,
+          "junction_max_c": 88.0
+        },
+        {
+          "round": 7,
+          "backend": "candidate",
+          "order_in_round": 0,
+          "start_ns": 1636343567,
+          "end_ns": 1736094468,
+          "step_ms": 6.2344313125,
+          "samples": 20,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9513027055264393,
+          "first_sample_offset_ms": 4.219743,
+          "last_sample_offset_ms": 0.637856,
+          "max_sample_gap_ms": 5.208062,
+          "sclk_median_mhz": 2191.0,
+          "sclk_mean_mhz": 2152.0,
+          "sclk_time_weighted_mean_mhz": 2147.019459013029,
+          "sclk_std_mhz": 179.09243423439193,
+          "sclk_p10_mhz": 1880.5,
+          "sclk_p90_mhz": 2346.7,
+          "sclk_min_mhz": 1853.0,
+          "sclk_max_mhz": 2355.0,
+          "sclk_spread_mhz": 502.0,
+          "sclk_spread_pct": 22.91191236878138,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 70.0,
+          "power_min_w": 67.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 84.0,
+          "junction_min_c": 81.0,
+          "junction_max_c": 87.0
+        },
+        {
+          "round": 7,
+          "backend": "control",
+          "order_in_round": 1,
+          "start_ns": 1736099117,
+          "end_ns": 1846549132,
+          "step_ms": 6.9031259375,
+          "samples": 22,
+          "clock_valid": true,
+          "sample_span_fraction": 0.9496002875146735,
+          "first_sample_offset_ms": 4.494378,
+          "last_sample_offset_ms": 1.072271,
+          "max_sample_gap_ms": 5.148039,
+          "sclk_median_mhz": 2058.0,
+          "sclk_mean_mhz": 2067.681818181818,
+          "sclk_time_weighted_mean_mhz": 2068.942919011104,
+          "sclk_std_mhz": 172.92178640898905,
+          "sclk_p10_mhz": 1856.4,
+          "sclk_p90_mhz": 2313.9,
+          "sclk_min_mhz": 1799.0,
+          "sclk_max_mhz": 2323.0,
+          "sclk_spread_mhz": 524.0,
+          "sclk_spread_pct": 25.461613216715257,
+          "mclk_median_mhz": 875.0,
+          "mclk_min_mhz": 875.0,
+          "mclk_max_mhz": 875.0,
+          "power_median_w": 69.5,
+          "power_min_w": 67.0,
+          "power_max_w": 72.0,
+          "junction_median_c": 84.0,
+          "junction_min_c": 81.0,
+          "junction_max_c": 88.0
+        }
+      ],
+      "raw_samples": [
+        {
+          "start_ns": 0,
+          "end_ns": 1199610,
+          "sclk_mhz": 0.0,
+          "mclk_mhz": 96.0,
+          "junction_c": 59.0,
+          "power_w": 3.0
+        },
+        {
+          "start_ns": 5098982,
+          "end_ns": 5859869,
+          "sclk_mhz": 523.0,
+          "mclk_mhz": 675.0,
+          "junction_c": 60.0,
+          "power_w": 4.0
+        },
+        {
+          "start_ns": 10119848,
+          "end_ns": 10949684,
+          "sclk_mhz": 1277.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 64.0,
+          "power_w": 8.0
+        },
+        {
+          "start_ns": 15122139,
+          "end_ns": 15920676,
+          "sclk_mhz": 1039.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 64.0,
+          "power_w": 9.0
+        },
+        {
+          "start_ns": 20116434,
+          "end_ns": 20941201,
+          "sclk_mhz": 939.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 61.0,
+          "power_w": 9.0
+        },
+        {
+          "start_ns": 25078921,
+          "end_ns": 25858733,
+          "sclk_mhz": 332.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 61.0,
+          "power_w": 9.0
+        },
+        {
+          "start_ns": 30114734,
+          "end_ns": 30941234,
+          "sclk_mhz": 383.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 60.0,
+          "power_w": 10.0
+        },
+        {
+          "start_ns": 35079384,
+          "end_ns": 35787382,
+          "sclk_mhz": 228.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 60.0,
+          "power_w": 10.0
+        },
+        {
+          "start_ns": 40132951,
+          "end_ns": 40941337,
+          "sclk_mhz": 153.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 10.0
+        },
+        {
+          "start_ns": 45122869,
+          "end_ns": 45718406,
+          "sclk_mhz": 99.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 10.0
+        },
+        {
+          "start_ns": 50102978,
+          "end_ns": 51059091,
+          "sclk_mhz": 112.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 11.0
+        },
+        {
+          "start_ns": 55095831,
+          "end_ns": 55845147,
+          "sclk_mhz": 68.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 11.0
+        },
+        {
+          "start_ns": 60131956,
+          "end_ns": 61079222,
+          "sclk_mhz": 42.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 11.0
+        },
+        {
+          "start_ns": 65123646,
+          "end_ns": 66017132,
+          "sclk_mhz": 27.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 11.0
+        },
+        {
+          "start_ns": 70093066,
+          "end_ns": 70968788,
+          "sclk_mhz": 18.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 11.0
+        },
+        {
+          "start_ns": 75125453,
+          "end_ns": 75837558,
+          "sclk_mhz": 13.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 12.0
+        },
+        {
+          "start_ns": 80113296,
+          "end_ns": 81024094,
+          "sclk_mhz": 9.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 12.0
+        },
+        {
+          "start_ns": 85159079,
+          "end_ns": 85952807,
+          "sclk_mhz": 64.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 12.0
+        },
+        {
+          "start_ns": 90080999,
+          "end_ns": 90793084,
+          "sclk_mhz": 102.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 12.0
+        },
+        {
+          "start_ns": 95108397,
+          "end_ns": 95895803,
+          "sclk_mhz": 63.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 12.0
+        },
+        {
+          "start_ns": 100117751,
+          "end_ns": 100876604,
+          "sclk_mhz": 39.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 12.0
+        },
+        {
+          "start_ns": 105094503,
+          "end_ns": 105984883,
+          "sclk_mhz": 67.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 12.0
+        },
+        {
+          "start_ns": 110075955,
+          "end_ns": 110822696,
+          "sclk_mhz": 41.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 13.0
+        },
+        {
+          "start_ns": 115114083,
+          "end_ns": 116017537,
+          "sclk_mhz": 53.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 13.0
+        },
+        {
+          "start_ns": 120135830,
+          "end_ns": 121349206,
+          "sclk_mhz": 33.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 59.0,
+          "power_w": 13.0
+        },
+        {
+          "start_ns": 125071125,
+          "end_ns": 125674056,
+          "sclk_mhz": 1241.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 64.0,
+          "power_w": 15.0
+        },
+        {
+          "start_ns": 130089035,
+          "end_ns": 130624870,
+          "sclk_mhz": 1717.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 67.0,
+          "power_w": 19.0
+        },
+        {
+          "start_ns": 135067512,
+          "end_ns": 135506805,
+          "sclk_mhz": 2000.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 67.0,
+          "power_w": 22.0
+        },
+        {
+          "start_ns": 140655030,
+          "end_ns": 141200894,
+          "sclk_mhz": 2165.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 70.0,
+          "power_w": 26.0
+        },
+        {
+          "start_ns": 145118500,
+          "end_ns": 145971470,
+          "sclk_mhz": 2259.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 71.0,
+          "power_w": 29.0
+        },
+        {
+          "start_ns": 150092788,
+          "end_ns": 151005680,
+          "sclk_mhz": 2320.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 73.0,
+          "power_w": 32.0
+        },
+        {
+          "start_ns": 155076164,
+          "end_ns": 155602831,
+          "sclk_mhz": 2356.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 73.0,
+          "power_w": 34.0
+        },
+        {
+          "start_ns": 160074487,
+          "end_ns": 160623166,
+          "sclk_mhz": 2376.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 37.0
+        },
+        {
+          "start_ns": 165113717,
+          "end_ns": 165694847,
+          "sclk_mhz": 2389.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 39.0
+        },
+        {
+          "start_ns": 170067046,
+          "end_ns": 170812283,
+          "sclk_mhz": 2397.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 41.0
+        },
+        {
+          "start_ns": 175145850,
+          "end_ns": 176153059,
+          "sclk_mhz": 2399.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 76.0,
+          "power_w": 44.0
+        },
+        {
+          "start_ns": 180082638,
+          "end_ns": 180594187,
+          "sclk_mhz": 2372.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 76.0,
+          "power_w": 46.0
+        },
+        {
+          "start_ns": 185120826,
+          "end_ns": 185667060,
+          "sclk_mhz": 2385.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 48.0
+        },
+        {
+          "start_ns": 190112507,
+          "end_ns": 190879626,
+          "sclk_mhz": 2393.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 50.0
+        },
+        {
+          "start_ns": 195073170,
+          "end_ns": 195731945,
+          "sclk_mhz": 2399.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 52.0
+        },
+        {
+          "start_ns": 200087353,
+          "end_ns": 200593221,
+          "sclk_mhz": 2400.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 54.0
+        },
+        {
+          "start_ns": 205089944,
+          "end_ns": 205771172,
+          "sclk_mhz": 2393.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 56.0
+        },
+        {
+          "start_ns": 210110419,
+          "end_ns": 210725783,
+          "sclk_mhz": 2388.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 57.0
+        },
+        {
+          "start_ns": 215088815,
+          "end_ns": 215562203,
+          "sclk_mhz": 2387.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 59.0
+        },
+        {
+          "start_ns": 220130510,
+          "end_ns": 220707241,
+          "sclk_mhz": 2387.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 60.0
+        },
+        {
+          "start_ns": 225113825,
+          "end_ns": 225750919,
+          "sclk_mhz": 2395.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 62.0
+        },
+        {
+          "start_ns": 230092792,
+          "end_ns": 230567281,
+          "sclk_mhz": 2396.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 63.0
+        },
+        {
+          "start_ns": 235114729,
+          "end_ns": 235562429,
+          "sclk_mhz": 2397.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 65.0
+        },
+        {
+          "start_ns": 240108905,
+          "end_ns": 240728587,
+          "sclk_mhz": 2400.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 245098532,
+          "end_ns": 245616593,
+          "sclk_mhz": 2401.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 250120540,
+          "end_ns": 250758656,
+          "sclk_mhz": 2403.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 255119214,
+          "end_ns": 255736872,
+          "sclk_mhz": 2403.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 260092380,
+          "end_ns": 260864387,
+          "sclk_mhz": 2399.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 265121170,
+          "end_ns": 265780346,
+          "sclk_mhz": 2373.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 270078176,
+          "end_ns": 270614141,
+          "sclk_mhz": 2309.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 275193679,
+          "end_ns": 276307838,
+          "sclk_mhz": 2115.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 280092896,
+          "end_ns": 280865455,
+          "sclk_mhz": 1885.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 285108202,
+          "end_ns": 286067891,
+          "sclk_mhz": 1714.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 290104691,
+          "end_ns": 290994861,
+          "sclk_mhz": 1572.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 295133171,
+          "end_ns": 296117207,
+          "sclk_mhz": 1492.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 65.0
+        },
+        {
+          "start_ns": 300129311,
+          "end_ns": 301177737,
+          "sclk_mhz": 1483.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 64.0
+        },
+        {
+          "start_ns": 305105833,
+          "end_ns": 305909340,
+          "sclk_mhz": 1521.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 63.0
+        },
+        {
+          "start_ns": 310101321,
+          "end_ns": 311439450,
+          "sclk_mhz": 1614.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 62.0
+        },
+        {
+          "start_ns": 315122187,
+          "end_ns": 315764271,
+          "sclk_mhz": 1791.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 62.0
+        },
+        {
+          "start_ns": 320128876,
+          "end_ns": 320720996,
+          "sclk_mhz": 1921.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 75.0,
+          "power_w": 62.0
+        },
+        {
+          "start_ns": 325128301,
+          "end_ns": 325769042,
+          "sclk_mhz": 2113.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 77.0,
+          "power_w": 64.0
+        },
+        {
+          "start_ns": 330126033,
+          "end_ns": 330751005,
+          "sclk_mhz": 2232.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 65.0
+        },
+        {
+          "start_ns": 335109629,
+          "end_ns": 335618313,
+          "sclk_mhz": 2303.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 340120886,
+          "end_ns": 340769032,
+          "sclk_mhz": 2345.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 345149316,
+          "end_ns": 345795999,
+          "sclk_mhz": 2370.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 350120539,
+          "end_ns": 350754848,
+          "sclk_mhz": 2386.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 355119263,
+          "end_ns": 355762860,
+          "sclk_mhz": 2393.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 360134478,
+          "end_ns": 360698936,
+          "sclk_mhz": 2395.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 365204575,
+          "end_ns": 365969720,
+          "sclk_mhz": 2332.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 370140071,
+          "end_ns": 370728384,
+          "sclk_mhz": 2259.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 375127544,
+          "end_ns": 375809653,
+          "sclk_mhz": 2102.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 380240632,
+          "end_ns": 381555027,
+          "sclk_mhz": 1994.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 385200684,
+          "end_ns": 386292572,
+          "sclk_mhz": 1846.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 390124518,
+          "end_ns": 391401653,
+          "sclk_mhz": 1814.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 395126528,
+          "end_ns": 396192046,
+          "sclk_mhz": 1801.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 77.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 400136593,
+          "end_ns": 401052441,
+          "sclk_mhz": 1886.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 77.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 405127553,
+          "end_ns": 405880144,
+          "sclk_mhz": 1961.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 77.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 410132298,
+          "end_ns": 410869701,
+          "sclk_mhz": 2086.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 415119661,
+          "end_ns": 416063270,
+          "sclk_mhz": 2197.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 420178387,
+          "end_ns": 420730042,
+          "sclk_mhz": 2282.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 425182461,
+          "end_ns": 425717054,
+          "sclk_mhz": 2331.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 430127906,
+          "end_ns": 430771723,
+          "sclk_mhz": 2359.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 435113605,
+          "end_ns": 435902114,
+          "sclk_mhz": 2377.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 440127297,
+          "end_ns": 440735538,
+          "sclk_mhz": 2348.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 445087519,
+          "end_ns": 445739752,
+          "sclk_mhz": 2308.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 450129023,
+          "end_ns": 450772961,
+          "sclk_mhz": 2176.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 455118821,
+          "end_ns": 455784589,
+          "sclk_mhz": 2079.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 460123456,
+          "end_ns": 460812879,
+          "sclk_mhz": 1983.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 465122551,
+          "end_ns": 465728537,
+          "sclk_mhz": 1927.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 470120563,
+          "end_ns": 470876020,
+          "sclk_mhz": 1893.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 475129426,
+          "end_ns": 475890464,
+          "sclk_mhz": 1915.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 480120797,
+          "end_ns": 480787517,
+          "sclk_mhz": 1960.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 485091608,
+          "end_ns": 486267794,
+          "sclk_mhz": 2023.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 490090873,
+          "end_ns": 491347891,
+          "sclk_mhz": 2148.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 495305382,
+          "end_ns": 496008290,
+          "sclk_mhz": 2249.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 500220139,
+          "end_ns": 501730661,
+          "sclk_mhz": 2312.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 505125568,
+          "end_ns": 506157964,
+          "sclk_mhz": 2348.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 510139601,
+          "end_ns": 511386950,
+          "sclk_mhz": 2369.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 515225067,
+          "end_ns": 516079440,
+          "sclk_mhz": 2354.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 520094008,
+          "end_ns": 521269983,
+          "sclk_mhz": 2307.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 525089416,
+          "end_ns": 526234453,
+          "sclk_mhz": 2169.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 530293365,
+          "end_ns": 531486212,
+          "sclk_mhz": 2066.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 535148329,
+          "end_ns": 536116575,
+          "sclk_mhz": 1914.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 540133738,
+          "end_ns": 540759562,
+          "sclk_mhz": 1822.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 545120059,
+          "end_ns": 545969021,
+          "sclk_mhz": 1770.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 550118833,
+          "end_ns": 550766849,
+          "sclk_mhz": 1785.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 555118930,
+          "end_ns": 555738642,
+          "sclk_mhz": 1808.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 560099330,
+          "end_ns": 560763155,
+          "sclk_mhz": 1922.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 78.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 565120766,
+          "end_ns": 565822081,
+          "sclk_mhz": 2039.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 570088222,
+          "end_ns": 570728362,
+          "sclk_mhz": 2167.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 575138392,
+          "end_ns": 576031898,
+          "sclk_mhz": 2257.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 580106649,
+          "end_ns": 580829885,
+          "sclk_mhz": 2316.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 585120412,
+          "end_ns": 585870678,
+          "sclk_mhz": 2351.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 590128944,
+          "end_ns": 590983126,
+          "sclk_mhz": 2301.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 595113952,
+          "end_ns": 596489742,
+          "sclk_mhz": 2300.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 600251076,
+          "end_ns": 601501831,
+          "sclk_mhz": 2248.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 605241875,
+          "end_ns": 606309377,
+          "sclk_mhz": 2175.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 610098002,
+          "end_ns": 610981118,
+          "sclk_mhz": 2053.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 615123676,
+          "end_ns": 616598382,
+          "sclk_mhz": 1967.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 620177043,
+          "end_ns": 621183260,
+          "sclk_mhz": 1903.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 625115764,
+          "end_ns": 626021753,
+          "sclk_mhz": 1881.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 630128084,
+          "end_ns": 631266539,
+          "sclk_mhz": 1871.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 635130265,
+          "end_ns": 635750778,
+          "sclk_mhz": 1929.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 640125151,
+          "end_ns": 640758259,
+          "sclk_mhz": 1983.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 645083009,
+          "end_ns": 645726956,
+          "sclk_mhz": 2083.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 650119203,
+          "end_ns": 650900418,
+          "sclk_mhz": 2183.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 655120342,
+          "end_ns": 655792743,
+          "sclk_mhz": 2272.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 660127942,
+          "end_ns": 660816414,
+          "sclk_mhz": 2325.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 665107060,
+          "end_ns": 665696064,
+          "sclk_mhz": 2348.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 670117606,
+          "end_ns": 670743790,
+          "sclk_mhz": 2340.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 675119025,
+          "end_ns": 675789522,
+          "sclk_mhz": 2262.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 680105496,
+          "end_ns": 680924512,
+          "sclk_mhz": 2184.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 685111193,
+          "end_ns": 685893330,
+          "sclk_mhz": 2070.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 690121559,
+          "end_ns": 690871916,
+          "sclk_mhz": 1979.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 695128709,
+          "end_ns": 695787785,
+          "sclk_mhz": 1897.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 700164152,
+          "end_ns": 701249788,
+          "sclk_mhz": 1850.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 705121749,
+          "end_ns": 706501266,
+          "sclk_mhz": 1847.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 710135491,
+          "end_ns": 710934369,
+          "sclk_mhz": 1901.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 715130448,
+          "end_ns": 715830922,
+          "sclk_mhz": 1969.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 720133170,
+          "end_ns": 721161919,
+          "sclk_mhz": 2091.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 725119601,
+          "end_ns": 726007015,
+          "sclk_mhz": 2188.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 730189588,
+          "end_ns": 730822385,
+          "sclk_mhz": 2277.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 735103243,
+          "end_ns": 735670537,
+          "sclk_mhz": 2328.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 740078182,
+          "end_ns": 740787783,
+          "sclk_mhz": 2356.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 745116921,
+          "end_ns": 745951096,
+          "sclk_mhz": 2374.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 750084056,
+          "end_ns": 750715110,
+          "sclk_mhz": 2346.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 755157460,
+          "end_ns": 755917947,
+          "sclk_mhz": 2282.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 760127000,
+          "end_ns": 760743846,
+          "sclk_mhz": 2169.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 765120333,
+          "end_ns": 765804937,
+          "sclk_mhz": 2078.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 770117785,
+          "end_ns": 770754008,
+          "sclk_mhz": 1977.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 775086012,
+          "end_ns": 775850816,
+          "sclk_mhz": 1919.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 780133878,
+          "end_ns": 780868265,
+          "sclk_mhz": 1889.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 785185812,
+          "end_ns": 785789845,
+          "sclk_mhz": 1902.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 790136226,
+          "end_ns": 790917571,
+          "sclk_mhz": 1933.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 795121845,
+          "end_ns": 795772525,
+          "sclk_mhz": 2044.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 800122443,
+          "end_ns": 801201496,
+          "sclk_mhz": 2149.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 805305392,
+          "end_ns": 806166036,
+          "sclk_mhz": 2211.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 810292975,
+          "end_ns": 811081694,
+          "sclk_mhz": 2288.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 815116952,
+          "end_ns": 815956777,
+          "sclk_mhz": 2335.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 820090589,
+          "end_ns": 821130278,
+          "sclk_mhz": 2363.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 825089563,
+          "end_ns": 825832476,
+          "sclk_mhz": 2356.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 830110980,
+          "end_ns": 831249805,
+          "sclk_mhz": 2330.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 835115815,
+          "end_ns": 835920895,
+          "sclk_mhz": 2238.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 840229495,
+          "end_ns": 841125876,
+          "sclk_mhz": 2138.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 845123292,
+          "end_ns": 845926879,
+          "sclk_mhz": 2012.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 850127376,
+          "end_ns": 850765263,
+          "sclk_mhz": 1934.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 855125630,
+          "end_ns": 855794985,
+          "sclk_mhz": 1872.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 860138851,
+          "end_ns": 860846077,
+          "sclk_mhz": 1868.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 865120854,
+          "end_ns": 866016423,
+          "sclk_mhz": 1889.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 870120790,
+          "end_ns": 870746443,
+          "sclk_mhz": 1979.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 79.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 875118873,
+          "end_ns": 875863920,
+          "sclk_mhz": 2068.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 880144477,
+          "end_ns": 880849249,
+          "sclk_mhz": 2194.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 885121521,
+          "end_ns": 885767642,
+          "sclk_mhz": 2277.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 890154479,
+          "end_ns": 890799178,
+          "sclk_mhz": 2329.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 895122265,
+          "end_ns": 895828810,
+          "sclk_mhz": 2360.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 900128673,
+          "end_ns": 901348611,
+          "sclk_mhz": 2301.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 905133128,
+          "end_ns": 906694246,
+          "sclk_mhz": 2302.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 910356363,
+          "end_ns": 911301606,
+          "sclk_mhz": 2240.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 915483047,
+          "end_ns": 916753660,
+          "sclk_mhz": 2170.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 920121967,
+          "end_ns": 921107014,
+          "sclk_mhz": 2086.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 925136781,
+          "end_ns": 926312997,
+          "sclk_mhz": 2016.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 930173536,
+          "end_ns": 931233153,
+          "sclk_mhz": 1955.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 935242622,
+          "end_ns": 936563108,
+          "sclk_mhz": 1925.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 940179300,
+          "end_ns": 941774411,
+          "sclk_mhz": 1915.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 945182092,
+          "end_ns": 946066350,
+          "sclk_mhz": 1948.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 950168783,
+          "end_ns": 950888052,
+          "sclk_mhz": 1997.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 955136319,
+          "end_ns": 955770809,
+          "sclk_mhz": 2092.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 960077966,
+          "end_ns": 960728586,
+          "sclk_mhz": 2177.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 965119881,
+          "end_ns": 965880527,
+          "sclk_mhz": 2265.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 970142750,
+          "end_ns": 970866718,
+          "sclk_mhz": 2320.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 975123691,
+          "end_ns": 975790521,
+          "sclk_mhz": 2352.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 980118558,
+          "end_ns": 980716279,
+          "sclk_mhz": 2318.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 985119776,
+          "end_ns": 985777991,
+          "sclk_mhz": 2258.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 990118551,
+          "end_ns": 990940823,
+          "sclk_mhz": 2170.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 995138975,
+          "end_ns": 995815504,
+          "sclk_mhz": 2063.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1000109376,
+          "end_ns": 1000729369,
+          "sclk_mhz": 1967.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1005129811,
+          "end_ns": 1005745886,
+          "sclk_mhz": 1873.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1010132032,
+          "end_ns": 1010855729,
+          "sclk_mhz": 1828.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1015315192,
+          "end_ns": 1016512076,
+          "sclk_mhz": 1853.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1020225340,
+          "end_ns": 1021157858,
+          "sclk_mhz": 1914.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1025482408,
+          "end_ns": 1026557855,
+          "sclk_mhz": 1987.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1030165170,
+          "end_ns": 1030812694,
+          "sclk_mhz": 2127.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1035125392,
+          "end_ns": 1036054654,
+          "sclk_mhz": 2226.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1040126240,
+          "end_ns": 1040785065,
+          "sclk_mhz": 2297.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1045117830,
+          "end_ns": 1045954940,
+          "sclk_mhz": 2335.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1050084073,
+          "end_ns": 1050771072,
+          "sclk_mhz": 2359.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 1055081775,
+          "end_ns": 1055734880,
+          "sclk_mhz": 2314.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 1060105627,
+          "end_ns": 1060703778,
+          "sclk_mhz": 2261.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 1065113277,
+          "end_ns": 1065758608,
+          "sclk_mhz": 2134.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 73.0
+        },
+        {
+          "start_ns": 1070078899,
+          "end_ns": 1070672112,
+          "sclk_mhz": 2001.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1075080469,
+          "end_ns": 1075650989,
+          "sclk_mhz": 1890.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1080073743,
+          "end_ns": 1080678517,
+          "sclk_mhz": 1820.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1085079420,
+          "end_ns": 1085773652,
+          "sclk_mhz": 1796.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1090072112,
+          "end_ns": 1090643734,
+          "sclk_mhz": 1833.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1095078060,
+          "end_ns": 1095611641,
+          "sclk_mhz": 1904.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1100074179,
+          "end_ns": 1101051212,
+          "sclk_mhz": 1979.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1105089705,
+          "end_ns": 1105779719,
+          "sclk_mhz": 2102.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1110081476,
+          "end_ns": 1110652016,
+          "sclk_mhz": 2201.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1115077074,
+          "end_ns": 1116109189,
+          "sclk_mhz": 2284.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1120182829,
+          "end_ns": 1120928347,
+          "sclk_mhz": 2308.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1125118234,
+          "end_ns": 1126354773,
+          "sclk_mhz": 2345.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1130126887,
+          "end_ns": 1131013429,
+          "sclk_mhz": 2330.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1135151850,
+          "end_ns": 1136076083,
+          "sclk_mhz": 2290.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1140185129,
+          "end_ns": 1140910229,
+          "sclk_mhz": 2179.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1145074778,
+          "end_ns": 1145659204,
+          "sclk_mhz": 2080.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1150071819,
+          "end_ns": 1150906164,
+          "sclk_mhz": 1981.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1155072517,
+          "end_ns": 1155708389,
+          "sclk_mhz": 1920.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1160079827,
+          "end_ns": 1160785620,
+          "sclk_mhz": 1885.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1165075054,
+          "end_ns": 1165696069,
+          "sclk_mhz": 1902.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1170088636,
+          "end_ns": 1170777488,
+          "sclk_mhz": 1948.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1175090626,
+          "end_ns": 1176045868,
+          "sclk_mhz": 2016.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1180118736,
+          "end_ns": 1180766430,
+          "sclk_mhz": 2126.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1185121207,
+          "end_ns": 1186018880,
+          "sclk_mhz": 2209.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1190121684,
+          "end_ns": 1190741737,
+          "sclk_mhz": 2287.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1195096513,
+          "end_ns": 1195775016,
+          "sclk_mhz": 2332.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1200082574,
+          "end_ns": 1201013549,
+          "sclk_mhz": 2360.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1205115942,
+          "end_ns": 1205945689,
+          "sclk_mhz": 2326.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1210086484,
+          "end_ns": 1210748826,
+          "sclk_mhz": 2295.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1215075389,
+          "end_ns": 1216423317,
+          "sclk_mhz": 2162.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1220095173,
+          "end_ns": 1220701309,
+          "sclk_mhz": 2028.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1225115227,
+          "end_ns": 1226057965,
+          "sclk_mhz": 1929.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1230174665,
+          "end_ns": 1230776032,
+          "sclk_mhz": 1878.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1235103387,
+          "end_ns": 1236262291,
+          "sclk_mhz": 1846.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1240139802,
+          "end_ns": 1241032176,
+          "sclk_mhz": 1883.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1245115804,
+          "end_ns": 1245778857,
+          "sclk_mhz": 1940.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1250114959,
+          "end_ns": 1250774626,
+          "sclk_mhz": 2021.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1255127037,
+          "end_ns": 1255879719,
+          "sclk_mhz": 2120.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1260118177,
+          "end_ns": 1260759781,
+          "sclk_mhz": 2207.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1265075253,
+          "end_ns": 1265888268,
+          "sclk_mhz": 2286.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1270113541,
+          "end_ns": 1270768199,
+          "sclk_mhz": 2334.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1275128386,
+          "end_ns": 1275945187,
+          "sclk_mhz": 2363.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1280118674,
+          "end_ns": 1280792117,
+          "sclk_mhz": 2344.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1285123650,
+          "end_ns": 1285990736,
+          "sclk_mhz": 2313.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1290119047,
+          "end_ns": 1290873021,
+          "sclk_mhz": 2196.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1295118743,
+          "end_ns": 1295909296,
+          "sclk_mhz": 2092.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1300115945,
+          "end_ns": 1300735867,
+          "sclk_mhz": 1985.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1305099190,
+          "end_ns": 1305775979,
+          "sclk_mhz": 1912.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1310106169,
+          "end_ns": 1310997330,
+          "sclk_mhz": 1856.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1315094614,
+          "end_ns": 1315622063,
+          "sclk_mhz": 1871.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1320103016,
+          "end_ns": 1320897205,
+          "sclk_mhz": 1884.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 80.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1325123280,
+          "end_ns": 1326025182,
+          "sclk_mhz": 1984.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1330260023,
+          "end_ns": 1331518884,
+          "sclk_mhz": 2078.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1335150063,
+          "end_ns": 1336197407,
+          "sclk_mhz": 2184.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1340100687,
+          "end_ns": 1340910646,
+          "sclk_mhz": 2268.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1345128786,
+          "end_ns": 1346014968,
+          "sclk_mhz": 2322.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1350170331,
+          "end_ns": 1350698842,
+          "sclk_mhz": 2346.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1355161631,
+          "end_ns": 1355725759,
+          "sclk_mhz": 2309.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1360076688,
+          "end_ns": 1360770589,
+          "sclk_mhz": 2227.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1365094778,
+          "end_ns": 1365721704,
+          "sclk_mhz": 2099.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1370105645,
+          "end_ns": 1370648293,
+          "sclk_mhz": 1989.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1375097145,
+          "end_ns": 1375657937,
+          "sclk_mhz": 1881.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1380096481,
+          "end_ns": 1380660719,
+          "sclk_mhz": 1826.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1385163212,
+          "end_ns": 1385847255,
+          "sclk_mhz": 1799.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1390099750,
+          "end_ns": 1390679767,
+          "sclk_mhz": 1842.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1395097241,
+          "end_ns": 1395681357,
+          "sclk_mhz": 1882.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1400094843,
+          "end_ns": 1400722060,
+          "sclk_mhz": 1997.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1405100310,
+          "end_ns": 1405691108,
+          "sclk_mhz": 2103.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1410076662,
+          "end_ns": 1410674864,
+          "sclk_mhz": 2225.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1415095464,
+          "end_ns": 1415801628,
+          "sclk_mhz": 2298.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1420093587,
+          "end_ns": 1420732996,
+          "sclk_mhz": 2340.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1425099003,
+          "end_ns": 1425722933,
+          "sclk_mhz": 2342.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1430100011,
+          "end_ns": 1430820012,
+          "sclk_mhz": 2279.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1435095229,
+          "end_ns": 1435884269,
+          "sclk_mhz": 2219.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1440099704,
+          "end_ns": 1440985164,
+          "sclk_mhz": 2120.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1445084872,
+          "end_ns": 1445821063,
+          "sclk_mhz": 2024.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1450098695,
+          "end_ns": 1450761147,
+          "sclk_mhz": 1901.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1455077592,
+          "end_ns": 1455697745,
+          "sclk_mhz": 1831.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1460097786,
+          "end_ns": 1460671712,
+          "sclk_mhz": 1787.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1465072595,
+          "end_ns": 1465611476,
+          "sclk_mhz": 1801.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1470072762,
+          "end_ns": 1470698024,
+          "sclk_mhz": 1836.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 1475071305,
+          "end_ns": 1475634752,
+          "sclk_mhz": 1955.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1480097521,
+          "end_ns": 1480663332,
+          "sclk_mhz": 2041.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1485102417,
+          "end_ns": 1485670893,
+          "sclk_mhz": 2171.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1490072747,
+          "end_ns": 1490676299,
+          "sclk_mhz": 2260.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1495110324,
+          "end_ns": 1495683108,
+          "sclk_mhz": 2319.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1500095824,
+          "end_ns": 1500732888,
+          "sclk_mhz": 2353.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1505105128,
+          "end_ns": 1505755697,
+          "sclk_mhz": 2352.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1510074977,
+          "end_ns": 1510682948,
+          "sclk_mhz": 2292.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1515072820,
+          "end_ns": 1515661093,
+          "sclk_mhz": 2177.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1520072486,
+          "end_ns": 1520839925,
+          "sclk_mhz": 2066.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1525073173,
+          "end_ns": 1525784688,
+          "sclk_mhz": 1924.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1530078700,
+          "end_ns": 1530720884,
+          "sclk_mhz": 1832.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1535085579,
+          "end_ns": 1536429149,
+          "sclk_mhz": 1766.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1540294548,
+          "end_ns": 1541345268,
+          "sclk_mhz": 1761.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1545180550,
+          "end_ns": 1546647882,
+          "sclk_mhz": 1819.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 1550114272,
+          "end_ns": 1550924151,
+          "sclk_mhz": 1942.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 66.0
+        },
+        {
+          "start_ns": 1555111273,
+          "end_ns": 1556202990,
+          "sclk_mhz": 2052.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1560113724,
+          "end_ns": 1561067162,
+          "sclk_mhz": 2193.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1565123279,
+          "end_ns": 1565985556,
+          "sclk_mhz": 2279.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1570085244,
+          "end_ns": 1570876588,
+          "sclk_mhz": 2330.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1575120496,
+          "end_ns": 1575992732,
+          "sclk_mhz": 2360.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 88.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1580101777,
+          "end_ns": 1580983661,
+          "sclk_mhz": 2367.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 88.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1585093679,
+          "end_ns": 1585894490,
+          "sclk_mhz": 2336.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1590088445,
+          "end_ns": 1590802204,
+          "sclk_mhz": 2269.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1595090946,
+          "end_ns": 1596028234,
+          "sclk_mhz": 2168.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1600086625,
+          "end_ns": 1600842883,
+          "sclk_mhz": 2045.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1605084267,
+          "end_ns": 1605803656,
+          "sclk_mhz": 1957.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1610081228,
+          "end_ns": 1610831204,
+          "sclk_mhz": 1884.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1615086193,
+          "end_ns": 1615863240,
+          "sclk_mhz": 1866.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1620085308,
+          "end_ns": 1620883545,
+          "sclk_mhz": 1887.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1625080245,
+          "end_ns": 1625701079,
+          "sclk_mhz": 1951.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1630126358,
+          "end_ns": 1630829677,
+          "sclk_mhz": 2014.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1635097089,
+          "end_ns": 1635821598,
+          "sclk_mhz": 2131.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1640181875,
+          "end_ns": 1640944745,
+          "sclk_mhz": 2153.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1645136356,
+          "end_ns": 1646406388,
+          "sclk_mhz": 2256.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1650270213,
+          "end_ns": 1651243158,
+          "sclk_mhz": 2317.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1655132021,
+          "end_ns": 1656298678,
+          "sclk_mhz": 2353.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1660082704,
+          "end_ns": 1661510993,
+          "sclk_mhz": 2341.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1665115272,
+          "end_ns": 1665843207,
+          "sclk_mhz": 2311.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1670118274,
+          "end_ns": 1671002282,
+          "sclk_mhz": 2213.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1675126566,
+          "end_ns": 1676382481,
+          "sclk_mhz": 2103.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1680096366,
+          "end_ns": 1680897418,
+          "sclk_mhz": 2008.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1685139533,
+          "end_ns": 1685865545,
+          "sclk_mhz": 1909.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1690123049,
+          "end_ns": 1690816339,
+          "sclk_mhz": 1858.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1695110812,
+          "end_ns": 1695749520,
+          "sclk_mhz": 1853.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1700091793,
+          "end_ns": 1700789321,
+          "sclk_mhz": 1883.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1705103972,
+          "end_ns": 1706013297,
+          "sclk_mhz": 1952.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1710112925,
+          "end_ns": 1710692031,
+          "sclk_mhz": 2071.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1715080721,
+          "end_ns": 1715694452,
+          "sclk_mhz": 2169.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1720132715,
+          "end_ns": 1720696453,
+          "sclk_mhz": 2266.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1725120299,
+          "end_ns": 1725821273,
+          "sclk_mhz": 2323.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1730079078,
+          "end_ns": 1730907541,
+          "sclk_mhz": 2355.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 86.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1735090115,
+          "end_ns": 1735823109,
+          "sclk_mhz": 2346.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1740080553,
+          "end_ns": 1741106437,
+          "sclk_mhz": 2286.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1745097271,
+          "end_ns": 1745865061,
+          "sclk_mhz": 2191.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1750108599,
+          "end_ns": 1751112702,
+          "sclk_mhz": 2089.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1755154782,
+          "end_ns": 1756145640,
+          "sclk_mhz": 2003.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1760105105,
+          "end_ns": 1761089471,
+          "sclk_mhz": 1929.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1765091235,
+          "end_ns": 1765825863,
+          "sclk_mhz": 1880.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1770111099,
+          "end_ns": 1770720562,
+          "sclk_mhz": 1855.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 81.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1775076621,
+          "end_ns": 1775775892,
+          "sclk_mhz": 1869.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1780078200,
+          "end_ns": 1781070391,
+          "sclk_mhz": 1915.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1785103334,
+          "end_ns": 1785838853,
+          "sclk_mhz": 1998.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1790134068,
+          "end_ns": 1790652029,
+          "sclk_mhz": 2081.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 82.0,
+          "power_w": 67.0
+        },
+        {
+          "start_ns": 1795071176,
+          "end_ns": 1795721015,
+          "sclk_mhz": 2186.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 68.0
+        },
+        {
+          "start_ns": 1800091521,
+          "end_ns": 1800767959,
+          "sclk_mhz": 2260.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 85.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1805086718,
+          "end_ns": 1805908950,
+          "sclk_mhz": 2317.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1810100230,
+          "end_ns": 1810772250,
+          "sclk_mhz": 2322.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 87.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1815077273,
+          "end_ns": 1815745005,
+          "sclk_mhz": 2323.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 88.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1820072371,
+          "end_ns": 1820651396,
+          "sclk_mhz": 2238.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 88.0,
+          "power_w": 72.0
+        },
+        {
+          "start_ns": 1825077386,
+          "end_ns": 1825771027,
+          "sclk_mhz": 2147.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1830100977,
+          "end_ns": 1831024218,
+          "sclk_mhz": 2035.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 84.0,
+          "power_w": 71.0
+        },
+        {
+          "start_ns": 1835082399,
+          "end_ns": 1835717740,
+          "sclk_mhz": 1922.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 70.0
+        },
+        {
+          "start_ns": 1840085491,
+          "end_ns": 1840723678,
+          "sclk_mhz": 1844.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 69.0
+        },
+        {
+          "start_ns": 1845123929,
+          "end_ns": 1845829793,
+          "sclk_mhz": 1799.0,
+          "mclk_mhz": 875.0,
+          "junction_c": 83.0,
+          "power_w": 68.0
+        }
+      ]
+    }
+  ],
+  "isa": {
+    "control": {
+      "code_object_sha256": "f8b857c13002a167674814462955395d333ad6982e8c69fb3dfda7ea98cac878",
+      "kernels": {
+        "dx_r64_reg4_u4": {
+          "role": "dx",
+          "rows": 64,
+          "reg_rows": 4,
+          "unroll": 4,
+          "vgpr_count": 49,
+          "sgpr_count": 20,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 8704,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "8617f696a7e02545ffb4dbf3de0a7fa5a288d3977fc605b2176c6bda6367a0f4",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 52,
+            "v_lshrrev_b32_e32": 3,
+            "v_and_b32_e32": 55,
+            "v_lshlrev_b64": 21,
+            "global_load_dwordx2": 4,
+            "global_load_dwordx4": 2,
+            "v_perm_b32": 4,
+            "ds_write2_b32": 2,
+            "ds_write_b128": 1,
+            "s_barrier": 2,
+            "v_lshl_add_u32": 1,
+            "ds_read_b128": 8,
+            "v_fmac_f32_e32": 128,
+            "global_load_ushort": 16,
+            "v_bfe_u32": 16
+          }
+        },
+        "dw_r64_reg4_u4": {
+          "role": "dw",
+          "rows": 64,
+          "reg_rows": 4,
+          "unroll": 4,
+          "vgpr_count": 50,
+          "sgpr_count": 26,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 8704,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "9fac382c3a46cf2607d7521ae2d70bdbc1978456e1b892e2ffe66561e354e774",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 50,
+            "v_and_b32_e32": 53,
+            "v_lshrrev_b32_e32": 3,
+            "v_lshl_or_b32": 1,
+            "v_lshlrev_b64": 21,
+            "global_load_dwordx2": 8,
+            "v_perm_b32": 8,
+            "ds_write_b128": 2,
+            "s_barrier": 2,
+            "v_lshl_add_u32": 1,
+            "ds_read_b128": 8,
+            "v_fmac_f32_e32": 128,
+            "global_load_ushort": 16,
+            "v_bfe_u32": 16
+          }
+        },
+        "forward_r32_reg4_u4": {
+          "role": "forward",
+          "rows": 32,
+          "reg_rows": 4,
+          "unroll": 4,
+          "vgpr_count": 52,
+          "sgpr_count": 18,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 6656,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "88939f26909fa7f04983f6daa34d49ee90d0d610b5d194884602d244a69d3b42",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 51,
+            "v_lshrrev_b32_e32": 1,
+            "v_and_b32_e32": 53,
+            "v_lshl_add_u32": 1,
+            "v_lshlrev_b64": 23,
+            "global_load_dwordx4": 6,
+            "ds_write2_b32": 6,
+            "s_barrier": 2,
+            "ds_read_b128": 8,
+            "v_fmac_f32_e32": 128,
+            "global_load_ushort": 16,
+            "v_bfe_u32": 16
+          }
+        },
+        "forward_r64_reg4_u4": {
+          "role": "forward",
+          "rows": 64,
+          "reg_rows": 4,
+          "unroll": 4,
+          "vgpr_count": 47,
+          "sgpr_count": 18,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 8704,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "348de8476de2b6d0179fd4e231e88c627c75d9517ced2b17b2a22bb5fb076b80",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 51,
+            "v_lshrrev_b32_e32": 1,
+            "v_and_b32_e32": 53,
+            "v_lshlrev_b64": 21,
+            "global_load_dwordx4": 4,
+            "ds_write2_b32": 4,
+            "s_barrier": 2,
+            "ds_read_b128": 8,
+            "v_fmac_f32_e32": 128,
+            "global_load_ushort": 16,
+            "v_bfe_u32": 16
+          }
+        }
+      }
+    },
+    "candidate": {
+      "code_object_sha256": "53bf3de656bf0364c96ed20c847add897ef3aa0e9c1fb5220d63926e60090b9f",
+      "kernels": {
+        "forward_r64_reg8_u4": {
+          "role": "forward",
+          "rows": 64,
+          "reg_rows": 8,
+          "unroll": 4,
+          "vgpr_count": 78,
+          "sgpr_count": 18,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 8704,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "5958c7ce32b870c665ebbdecc314b77c32918daa49de317aae0ac74af35d6411",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 83,
+            "v_and_b32_e32": 86,
+            "v_lshrrev_b32_e32": 2,
+            "v_lshlrev_b64": 41,
+            "global_load_dwordx4": 8,
+            "ds_write2_b32": 8,
+            "s_barrier": 2,
+            "ds_read_b128": 12,
+            "v_fmac_f32_e32": 256,
+            "global_load_ushort": 32,
+            "v_bfe_u32": 32
+          }
+        },
+        "dx_r64_reg8_u4": {
+          "role": "dx",
+          "rows": 64,
+          "reg_rows": 8,
+          "unroll": 4,
+          "vgpr_count": 79,
+          "sgpr_count": 20,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 8704,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "6484b08b3dbf124cb0d45b31579e5824d14d75d38b1d024128852485d6e99404",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 85,
+            "v_and_b32_e32": 89,
+            "v_lshrrev_b32_e32": 3,
+            "v_lshl_add_u32": 2,
+            "v_lshlrev_b64": 39,
+            "global_load_dwordx2": 8,
+            "global_load_dwordx4": 4,
+            "v_perm_b32": 8,
+            "ds_write2_b32": 4,
+            "ds_write_b128": 2,
+            "s_barrier": 2,
+            "ds_read_b128": 12,
+            "v_fmac_f32_e32": 256,
+            "global_load_ushort": 32,
+            "v_bfe_u32": 32
+          }
+        },
+        "dw_r64_reg8_u4": {
+          "role": "dw",
+          "rows": 64,
+          "reg_rows": 8,
+          "unroll": 4,
+          "vgpr_count": 78,
+          "sgpr_count": 26,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 8704,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "859dd66e0375a6a918549bd0dbc34d5dff27f91c529ae0359fdaf5a33e75b9de",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 85,
+            "v_and_b32_e32": 86,
+            "v_lshrrev_b32_e32": 3,
+            "v_lshlrev_b64": 37,
+            "global_load_dwordx2": 16,
+            "v_perm_b32": 16,
+            "ds_write_b128": 4,
+            "s_barrier": 2,
+            "v_lshl_add_u32": 1,
+            "ds_read_b128": 12,
+            "v_fmac_f32_e32": 256,
+            "global_load_ushort": 32,
+            "v_bfe_u32": 32
+          }
+        },
+        "forward_r32_reg4_u4": {
+          "role": "forward",
+          "rows": 32,
+          "reg_rows": 4,
+          "unroll": 4,
+          "vgpr_count": 52,
+          "sgpr_count": 18,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 6656,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "a2992087a432247af8a08200d3803ad5bfa507d4782389edcc1d69d81b52e407",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 50,
+            "v_lshrrev_b32_e32": 1,
+            "v_and_b32_e32": 53,
+            "v_lshl_add_u32": 1,
+            "v_lshlrev_b64": 23,
+            "v_lshl_or_b32": 1,
+            "global_load_dwordx4": 6,
+            "ds_write2_b32": 6,
+            "s_barrier": 2,
+            "ds_read_b128": 8,
+            "v_fmac_f32_e32": 128,
+            "global_load_ushort": 16,
+            "v_bfe_u32": 16
+          }
+        },
+        "forward_r64_reg4_u4": {
+          "role": "forward",
+          "rows": 64,
+          "reg_rows": 4,
+          "unroll": 4,
+          "vgpr_count": 47,
+          "sgpr_count": 18,
+          "vgpr_spill_count": 0,
+          "sgpr_spill_count": 0,
+          "group_segment_fixed_size": 8704,
+          "private_segment_fixed_size": 0,
+          "disasm_sha256": "9ad13bf70e389c7495f30b1cc707ceb54ed6ca5bdf63132ee4d2d237dddac36b",
+          "static_instructions": {
+            "v_lshlrev_b32_e32": 51,
+            "v_lshrrev_b32_e32": 1,
+            "v_and_b32_e32": 53,
+            "v_lshlrev_b64": 21,
+            "global_load_dwordx4": 4,
+            "ds_write2_b32": 4,
+            "s_barrier": 2,
+            "ds_read_b128": 8,
+            "v_fmac_f32_e32": 128,
+            "global_load_ushort": 16,
+            "v_bfe_u32": 16
+          }
+        }
+      }
+    }
+  }
+}

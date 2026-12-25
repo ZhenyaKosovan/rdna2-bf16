@@ -67,6 +67,8 @@ class MeasurementTests(unittest.TestCase):
                 with patch.object(train_bf16.torch.cuda, 'synchronize', lambda: None):
                     times, _ = train_bf16.measure(ops, recorder=rec, reverse_start=reverse_start)
                 self.assertEqual(len(rec), 2 * train_bf16.ROUNDS)
+                self.assertEqual(calls.count('control'), 45)
+                self.assertEqual(calls.count('candidate'), 45)
                 sweep_bf16.validate_recorder(rec, times, reverse_start=reverse_start)
                 expected_first = 'candidate' if reverse_start else 'control'
                 self.assertEqual(rec[0][1], expected_first)
@@ -74,11 +76,37 @@ class MeasurementTests(unittest.TestCase):
                 # Wrong reverse_start flag must fail alternation check
                 with self.assertRaises(ValueError):
                     sweep_bf16.validate_recorder(rec, times, reverse_start=not reverse_start)
-                # Diagnostic steps_per_round=16 also validates consistently
+                # Diagnostic steps_per_round=16 also validates consistently (5 + 8*16 = 133 calls each)
+                calls.clear()
                 rec16 = []
                 with patch.object(train_bf16.torch.cuda, 'synchronize', lambda: None):
                     times16, _ = train_bf16.measure(ops, recorder=rec16, reverse_start=reverse_start, steps=16)
+                self.assertEqual(calls.count('control'), 133)
+                self.assertEqual(calls.count('candidate'), 133)
                 sweep_bf16.validate_recorder(rec16, times16, steps=16, reverse_start=reverse_start)
+
+    def test_validate_update_step_count_bounds(self):
+        # Verify validate_update rejects 132 or 134 updates when expecting 133
+        p = train_bf16.torch.nn.Parameter(train_bf16.torch.ones(4, dtype=train_bf16.torch.float32))
+        p.grad = train_bf16.torch.ones(4, dtype=train_bf16.torch.float32)
+        model = train_bf16.torch.nn.Module()
+        model.register_parameter('w', p)
+
+        class DummyOpt:
+            def __init__(self, step_val):
+                self.state = {
+                    p: {
+                        'step': train_bf16.torch.tensor(float(step_val)),
+                        'exp_avg': train_bf16.torch.ones(4),
+                        'exp_avg_sq': train_bf16.torch.ones(4),
+                    }
+                }
+
+        ok = train_bf16.validate_update(model, DummyOpt(133), 1.0, 0.5, expected_steps=133)
+        self.assertEqual(ok['updates'], 133)
+        for bad in (132, 134):
+            with self.assertRaises(RuntimeError):
+                train_bf16.validate_update(model, DummyOpt(bad), 1.0, 0.5, expected_steps=133)
 
     def test_validate_recorder_rejects_broken_alternation(self):
         # Eight consecutive control-first rounds violate alternation
@@ -305,6 +333,32 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(cm['count'], exp_count)
             dropped = [p['round'] for p in cm['pair_diagnostics'] if not p['matched']]
             self.assertEqual(dropped, exp_dropped)
+
+    def test_replay_diag16_artifact(self):
+        path = ROOT / 'results/bf16/phase3/reg8-battery-diag16-1024-1.json'
+        if not path.exists():
+            self.skipTest('reg8-battery-diag16-1024-1.json not present')
+        data = json.loads(path.read_text())
+        self.assertEqual(data['protocol'], 'diagnostic_16_steps_per_round')
+        self.assertEqual(data['steps_per_round'], 16)
+        run = data['runs'][0]
+        windows = [
+            (rt['round'], rt['backend'], rt['start_ns'], rt['end_ns'])
+            for rt in run['round_telemetry']
+        ]
+        raw = [
+            (s['start_ns'], s['end_ns'], {
+                k: s[k] for k in ('sclk_mhz', 'mclk_mhz', 'junction_c', 'power_w')
+            })
+            for s in run['raw_samples']
+        ]
+        sweep_bf16.validate_recorder(windows, run['round_ms'], steps=16, reverse_start=False)
+        _, by_round, _ = sweep_bf16.summarize_telemetry(windows, raw, steps=16)
+        cm = sweep_bf16.clock_matched_summary(run['round_ms'], by_round)
+        self.assertEqual(cm['status'], 'ok')
+        self.assertEqual(cm['count'], 7)
+        self.assertEqual(cm['wins'], 7)
+        self.assertAlmostEqual(cm['step_reduction_pct'], run['clock_matched']['step_reduction_pct'], places=6)
 
 
 if __name__ == '__main__':
