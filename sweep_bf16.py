@@ -401,7 +401,8 @@ def _provenance():
     }
 
 
-def compare(layer, batch, sample_interval_s, *, telemetry_enabled=True, reverse_start=False):
+def compare(layer, batch, sample_interval_s, *, telemetry_enabled=True, reverse_start=False,
+            steps_per_round=STEPS):
     torch.manual_seed(SEED)
     x = torch.randn(batch, 1024, device='cuda')
     reference = autoencoder()
@@ -418,15 +419,19 @@ def compare(layer, batch, sample_interval_s, *, telemetry_enabled=True, reverse_
     capture = None
     if telemetry_enabled:
         with sample_hwmon(sample_interval_s) as capture:
-            times, _ = measure(ops, recorder=round_windows, reverse_start=reverse_start)
+            times, _ = measure(ops, recorder=round_windows, reverse_start=reverse_start,
+                               steps=steps_per_round)
     else:
-        times, _ = measure(ops, recorder=round_windows, reverse_start=reverse_start)
-    validate_recorder(round_windows, times, reverse_start=reverse_start)
+        times, _ = measure(ops, recorder=round_windows, reverse_start=reverse_start,
+                           steps=steps_per_round)
+    validate_recorder(round_windows, times, steps=steps_per_round, reverse_start=reverse_start)
 
+    expected_updates = WARMUP + ROUNDS * steps_per_round
     losses, medians, dists, validation = {}, {}, {}, {}
     for key, model in models.items():
         losses[key] = evaluate(reference, model, x)
-        validation[key] = validate_update(model, opts[key], initial, losses[key])
+        validation[key] = validate_update(model, opts[key], initial, losses[key],
+                                          expected_steps=expected_updates)
         medians[key] = median(times[key])
         dists[key] = _distribution(times[key])
     rel_mse_gap = abs(losses['candidate'] - losses['control']) / max(losses['control'], 1e-12)
@@ -438,6 +443,7 @@ def compare(layer, batch, sample_interval_s, *, telemetry_enabled=True, reverse_
     pq1, pmed, pq3 = quantiles(paired_reduction, n=4, method='inclusive')
     run_result = {
         'batch': batch,
+        'steps_per_round': steps_per_round,
         'preflight_rel_l2': errors,
         'preflight_max_rel_l2': {k: max(v.values()) for k, v in errors.items()},
         'initial_mse': initial,
@@ -454,7 +460,8 @@ def compare(layer, batch, sample_interval_s, *, telemetry_enabled=True, reverse_
         'wins': sum(c < b for b, c in zip(times['control'], times['candidate'], strict=True)),
     }
     if telemetry_enabled:
-        round_telemetry, by_round, raw_out = summarize_telemetry(round_windows, capture.samples)
+        round_telemetry, by_round, raw_out = summarize_telemetry(round_windows, capture.samples,
+                                                                steps=steps_per_round)
         run_result.update({
             'hwmon_device': capture.device_info,
             'sampler_health': capture.health(),
@@ -486,18 +493,29 @@ def main():
                         help='disable hwmon background polling (for perturbation checks)')
     parser.add_argument('--reverse-start', action='store_true',
                         help='start warmup and round 0 with candidate before control')
+    parser.add_argument('--steps-per-round', type=int, default=STEPS,
+                        help=f'updates per timed round (default: {STEPS}, primary 45-update protocol; '
+                             'non-default runs are tagged as diagnostic)')
     args = parser.parse_args()
     if not math.isfinite(args.sample_interval_ms) or args.sample_interval_ms <= 0:
         parser.error('--sample-interval-ms must be finite and positive')
+    if args.steps_per_round <= 0:
+        parser.error('--steps-per-round must be positive')
     props = torch.cuda.get_device_properties(0)
     if not torch.version.hip or '6700S' not in props.name:
         parser.error('expected RX 6700S on ROCm')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
     flag = CANDIDATES[args.variant]
+    protocol = (
+        'primary_45_updates'
+        if args.steps_per_round == STEPS
+        else f'diagnostic_{args.steps_per_round}_steps_per_round'
+    )
     result = {
         'gpu': props.name,
         'arch': props.gcnArchName,
         'precision': 'bf16',
+        'protocol': protocol,
         'profile': profile_path.read_text().strip() if profile_path.exists() else None,
         'provenance': _provenance(),
         'variant': args.variant,
@@ -509,7 +527,7 @@ def main():
         'seed': SEED,
         'rounds': ROUNDS,
         'warmup': WARMUP,
-        'steps_per_round': STEPS,
+        'steps_per_round': args.steps_per_round,
         'start_order': 'candidate_first' if args.reverse_start else 'control_first',
         'telemetry_enabled': not args.no_telemetry,
         'sample_interval_ms': None if args.no_telemetry else args.sample_interval_ms,
@@ -537,6 +555,7 @@ def main():
                 args.sample_interval_ms / 1000.0,
                 telemetry_enabled=not args.no_telemetry,
                 reverse_start=args.reverse_start,
+                steps_per_round=args.steps_per_round,
             ))
     print(json.dumps(result, indent=2, allow_nan=False))
 

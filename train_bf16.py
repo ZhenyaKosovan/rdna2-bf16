@@ -76,11 +76,11 @@ def preflight(models, batch):
     return errors
 
 
-def measure(operations, *, backward=False, recorder=None, reverse_start=False):
-    """Time interleaved rounds of STEPS updates per operation.
+def measure(operations, *, backward=False, recorder=None, reverse_start=False, steps=STEPS):
+    """Time interleaved rounds of steps updates per operation.
 
     If recorder is provided, appends (round_idx, key, start_ns, end_ns) after
-    synchronization, where [start_ns, end_ns] covers all STEPS updates in that
+    synchronization, where [start_ns, end_ns] covers all `steps` updates in that
     round. If reverse_start is True, warmup and round alternation start with
     the reversed key order so starting-order bias can be balanced across runs.
     """
@@ -106,11 +106,11 @@ def measure(operations, *, backward=False, recorder=None, reverse_start=False):
         for key in order:
             op = operations[key]
             start = time.perf_counter_ns()
-            for _ in range(STEPS):
+            for _ in range(steps):
                 op()
             torch.cuda.synchronize()
             end = time.perf_counter_ns()
-            samples[key].append((end - start) / (STEPS * 1e6))
+            samples[key].append((end - start) / (steps * 1e6))
             if recorder is not None:
                 recorder.append((i, key, start, end))
     return samples, peaks
@@ -126,10 +126,10 @@ def time_backward(models, batch):
     return measure(ops, backward=True)
 
 
-def validate_update(model, optimizer, initial, final):
+def validate_update(model, optimizer, initial, final, *, expected_steps=None):
     if not 0 <= final < initial or not math.isfinite(initial):
         raise RuntimeError(f"MSE did not improve: {initial} to {final}")
-    steps = WARMUP + ROUNDS * STEPS
+    steps = WARMUP + ROUNDS * STEPS if expected_steps is None else expected_steps
     nonzero = {}
     for name, p in model.named_parameters():
         state = optimizer.state[p]

@@ -74,6 +74,11 @@ class MeasurementTests(unittest.TestCase):
                 # Wrong reverse_start flag must fail alternation check
                 with self.assertRaises(ValueError):
                     sweep_bf16.validate_recorder(rec, times, reverse_start=not reverse_start)
+                # Diagnostic steps_per_round=16 also validates consistently
+                rec16 = []
+                with patch.object(train_bf16.torch.cuda, 'synchronize', lambda: None):
+                    times16, _ = train_bf16.measure(ops, recorder=rec16, reverse_start=reverse_start, steps=16)
+                sweep_bf16.validate_recorder(rec16, times16, steps=16, reverse_start=reverse_start)
 
     def test_validate_recorder_rejects_broken_alternation(self):
         # Eight consecutive control-first rounds violate alternation
