@@ -1,79 +1,40 @@
 # BF16 training handoff: RX 6700S
 
-**Keep the 64-row kernel.** Phase 3 isolated the main GPU costs and reproduced the latency shift. The smaller tile failed the full-step test at the target batch size. The sweep stopped under the [plan's slowdown rule](PLAN.md#milestone-3-identify-and-optimize-the-bottleneck). No new tuning configuration was promoted.
+**Validated opt-in kernel: `reg8x8` (`linear_reg8x8.so`).** Milestones 1–3 and synthetic Milestone 4 validation are complete. `reg8x8` (64×64 output tile, 8×8 register tile, 64 threads, 0 spills, VGPR 138/137/134) is exposed as an opt-in kernel via `kernel="reg8x8"` in `rdna2.bf16_linear`, `rdna2.BF16Linear`, `rdna2.DispatchLinear`, and `./autoresearch.sh train --kernel reg8x8`. The 4×4 `control` kernel (`linear.so`) remains the default until the 3-process AC primary confirmation runs.
 
-## Start here
+## Summary of validated results
 
-Work in `~/dev/rdna2-bf16`. Commit `3bd0afd` is the pre-profiling BF16 training baseline. This is a local synthetic experiment, not a model throughput result. The current task is to stabilize the comparison **before** trying another kernel. Keep the existing AC and `quiet` profile. Do not change clocks, driver settings or global dispatch.
+All evidence lives in `results/bf16/` and `autoresearch.jsonl`. AC and battery measurements are kept separate and never pooled.
 
-The workload is a 1024 → 2048 → 1024 SiLU autoencoder with AdamW, seed 1769. The primary metric is synchronized wall time per complete BF16 update, including optimizer work. The previous [three-process benchmark](autoresearch.md) measured 22.03 ms for the adapter and 140.78 ms for stock at batch 1024. Do not compare a new run to those numbers in isolation. Always pair it with the control in the same process.
+| Stage | Regime | Comparison | Result |
+|---|---|---|---:|
+| Milestone 2 (AC) | AC, `quiet`, 45 updates | Stock vs 4×4 control (autoencoder) | 140.78 → 22.03 ms (**6.39×**, 24/24 wins) |
+| AC A/A calibration | AC, `quiet`, 5-step | 4×4 vs 4×4 (batch 1024, 3 runs) | −0.58%, −0.99%, −0.06% (22/24 clock-matched) |
+| Battery diag16 A/A | Battery, `quiet`, 16-step | 4×4 vs 4×4 (batch 1024, 3 runs) | −1.06%, +1.28%, −2.33% (20/24 clock-matched) |
+| Sweep Slot 1 (`rows32`) | AC, 5-step | 4×4 vs 32-row | Rejected (slowdown at 512/1024) |
+| Sweep Slot 2 (`reg8`) | Battery, 16-step | 4×4 vs 8×4 (3 runs) | +6.28%, +8.81%, +6.15% (20/20 matched wins; runner-up) |
+| Sweep Slot 3 (`unroll8`) | Battery, 16-step | 4×4 vs unroll-8 (2 runs) | −1.48%, +1.46% (rejected, no gain) |
+| Sweep Slot 4 (`reg8x8`) | Battery, 16-step | 4×4 vs 8×8 (3 runs) | **+11.08%, +11.26%, +9.38%** (15/15 matched wins; finalist) |
+| Sweep Slot 5 (`lds_prefetch`) | Battery, 16-step | 4×4 vs LDS prefetch (2 runs) | −7.92%, −4.99% (0/14 matched wins; rejected) |
+| Finalist selection | Battery, 16-step | `reg8` vs `reg8x8` (3 runs) | **+5.76%, +3.73%, +3.53%** (21/21 matched wins; `reg8x8` selected) |
+| 3-backend confirmation | Battery, 45 updates | Stock vs 4×4 vs `reg8x8` | **6.27×** vs stock (41.95 → 6.69 ms), **−11.57%** vs 4×4; exact control/reg8x8 state |
+| Milestone 4 validation (v2) | Battery, 45 changing batches | 4 supported SwiGLU cases + `M=1000` fallback | ≤0.114% max L2, ≤0.00034% MSE gap vs stock, exact u20 checkpoint reload, 135/135 fallback |
+| Milestone 4 primary SwiGLU | Battery, 16-step, 3 runs | 1024×1024×2048 (`stock` / `4×4` vs `reg8x8`) | **6.45×, 6.56×, 6.24×** vs stock; **+12.01%, +11.70%, +11.46%** vs 4×4 (22/22 matched wins) |
+| Milestone 4 held-out SwiGLU | Battery, 16-step, 3 runs | 768×768×2304 (`stock` / `4×4` vs `reg8x8`) | **5.11×, 5.12×, 5.06×** vs stock; **+9.85%, +10.09%, +10.28%** vs 4×4 (18/18 matched wins) |
 
-## What the profiler found
+Memory (hardened v2 accounting, exact `param + grad + optimizer = persistent`):
+- Primary SwiGLU (`1024×1024×2048`): 96.0 MiB persistent; model-attributable step peak **128.0 MiB** (`reg8x8` and 4×4 control) vs **146.0 MiB** stock (−18.0 MiB vs stock).
+- Held-out SwiGLU (`768×768×2304`): 81.0 MiB persistent; model-attributable step peak **106.6 MiB** (`reg8x8` and 4×4 control) vs **128.3 MiB** stock (−21.7 MiB vs stock).
 
-`profile_bf16.py` marks forward, backward and optimizer with ROCtx. `profile_report.py` joins `rocprofv3` timestamps to these ranges and inspects the actual offload bundle in `linear.so`. Each trace has five warmed-up steps per backend. [Original trace summary](results/bf16/phase3/profile.json) and [control after parameterizing the kernel](results/bf16/phase3/profile-control.json) agree on the main bottleneck.
+## Remaining gates (outside this battery session)
 
-| Adapter operation | Median summed dispatch time per step, control |
-|---|---:|
-| Gradient projections | 5.156 ms |
-| Forward projections | 3.521 ms |
-| AdamW | 1.446 ms |
-| Casts | 0.278 ms |
-| Reductions | 0.194 ms |
-| SiLU forward and backward | 0.092 ms |
-| Loss and other | 0.102 ms |
-
-- Projections account for 77.1–77.9% of summed adapter dispatch duration and about 97% for stock. Stock's two long `Cijk_Ailk_Bjlk_BBS_BH_MT64x1x64` gradient dispatches per step stand out. The adapter launches two forward, one input-gradient and two weight-gradient projections per step. The first layer does not need an input gradient.
-- The profiler synchronizes at phase boundaries. Dispatch sums exclude host gaps and are **not** end-to-end timings. The table shows medians by category. Shares use totals over all five steps, not sums of medians.
-- [Copy counts](results/bf16/phase3/copies.json): zero `clone` or `contiguous` calls in either measured step. The adapter recorded 13 `_to_copy` and 13 `copy_` calls. These nested counts are not 26 separate transfers. The traces show no transfer events inside the marked ranges. Dtype conversion kernels still run.
-- The control image uses 47/49/50 vector registers for forward/dX/dW, 8,704 bytes of shared memory per block and zero reported register spills or private scratch. The code contains FP32 fused multiply-adds, on-chip permutations in backward and two static barrier sites per tile kernel. Static instruction counts do not measure stall time. There is no evidence yet for prioritizing double buffering.
-
-## Tile decision
-
-[Full round data](results/bf16/phase3/rows32.json). `sweep_bf16.py` compiles the candidate in a temporary directory, with `-DBF16_ROWS=32` as the only build change. Both adapters see the same inputs and initial weights. Each does 5 warmup updates and 8 interleaved rounds of 5 updates. The control is 64 × 64 with a 4 × 4 register tile and reduction unroll 4.
-
-| Batch | Control ms | Candidate ms | Candidate time change | Candidate wins |
-|---:|---:|---:|---:|---:|
-| 128 | 4.327 | 4.068 | −6.0% | 4/8 |
-| 512 | 9.414 | 9.735 | +3.4% | 3/8 |
-| 1024 | 16.703 | 17.692 | +5.9% | 0/8 |
-
-The two builds produced identical final MSE at each size. The largest initial relative L2 discrepancy vs stock was 0.0834%. The apparent gain at 128 is one process with evenly split paired wins, not evidence for a new dispatch rule. The 512 and 1024 regressions triggered the stop. `reg8` and `unroll8` are experimental build switches, **not tested results**.
-
-## Why clocks matter
-
-A [separate unprofiled telemetry run](results/bf16/phase3/telemetry.json) sampled Radeon hwmon about every 20 ms while training. Adapter medians for rounds 0–4 vs 5–7 were 15.81 → 22.06 ms, GPU clock 750 → 497 MHz, power 27.5 → 22 W and junction temperature 56 → 55 °C. Memory clock stayed at 875 MHz. The stock path slowed too. The clock drop coincided with the slowdown, but the cause is unknown. This does not establish thermal throttling or explain the tile result. The tile sweep itself did not log clocks.
-
-## Next steps, in order
-
-1. **Measure clock variation in the paired sweep — DONE.** `sweep_bf16.py` now uses monotonic-deadline `sample_hwmon()` (5 ms default) around `train_bf16.measure()`, records raw samples, sampler health, order-stratified summaries, provenance, template-aware `profile_report.isa()` with disassembly hashes, and frozen `clock_matched_v2` (time-weighted mean SCLK, span/gap/invalid-clock checks, ≥4 matched pairs across both execution orders). Three standalone batch-1024 A/A runs (`results/bf16/phase3/control-aa-1024-{1,2,3}.json`, plus `--no-telemetry` and 10 ms perturbation checks) established an A/A noise band of −0.99% to −0.06% all-round (22/24 clock-matched pairs, −1.26% to +0.05%) and verified that two rejected clock-mismatched A/A rounds produced spurious +5.19% and +6.29% gains. Batch 128 showed 70% round spread under ~80 ms quasi-periodic SCLK oscillation and is deferred.
-2. **Check batch 128 only if it matters — DEFERRED.** Deferred unless small-batch training becomes an explicit target, as 20 ms windows capture ~1/4 of the SCLK oscillation cycle.
-3. **Milestone 3 bounded sweep — CLOSED AT 5 VARIANTS (battery diagnostic screening, `ac_online=False`, 16 steps/round):**
-   - Slot 1 (`rows32`): `rejected_slowdown` (512/1024 regressions).
-   - Slot 2 (`reg8`, `8×4` reg tile, 128 threads, VGPR 78/79/78, 0 spills): **`runner_up`** (`results/bf16/phase3/reg8-battery-diag16-1024-{1,2,3}.json`; all-round +6.28%, +8.81%, +6.15%; clock-matched +7.00%, +7.26%, +6.45%, 20/20 matched wins).
-   - Slot 3 (`unroll8`, VGPR 47/49/50): `rejected_no_gain` (`results/bf16/phase3/unroll8-battery-diag16-1024-{1,2}.json`; all-round −1.48%, +1.46%; clock-matched −0.40%, −0.70%).
-   - Slot 4 (`reg8x8`, `8×8` reg tile, 64 threads, VGPR 138/137/134, 0 spills): **`leading_finalist`** (`results/bf16/phase3/reg8x8-battery-diag16-1024-{1,2,3}.json`; all-round **+11.08%, +11.26%, +9.38%**, pooled 6.689 → 5.982 ms = **−10.57%**; clock-matched **+10.48%, +10.65%, +9.38%**, **15/15 matched wins**, 23/24 total wins, 36/36 exact bitwise checks, bitwise-identical final MSE).
-   - Slot 5 (`lds_prefetch`, VGPR 62/64/64, 0 spills): `rejected_slowdown` (`results/bf16/phase3/lds_prefetch-battery-diag16-1024-{1,2}.json`; genuine ISA overlap achieved, but regressed −7.92%/−4.99% all-round, −6.87%/−7.23% clock-matched, 0/14 matched wins).
-   - Slot 6: `not_triggered`. Keep default 4×4 control unchanged pending AC primary-protocol confirmation.
-4. **Finalist selection, 3-backend stock confirmation, and Milestone 4 validation:**
-   - Run 3× direct `reg8` vs `reg8x8` diagnostic comparisons (`--baseline reg8 --steps-per-round 16`, selection threshold ≥3% in ≥2/3 runs corroborated by clock-matched results and both orders).
-   - Run 3-backend 45-update autoencoder confirmation (`confirm_bf16.py`: stock vs 4×4 control vs `reg8x8`, balanced 6-permutation schedule, exact control/candidate param/grad/moment equality, ≤1% initial rel L2 and ≤2% final MSE vs stock).
-   - Implement and validate Milestone 4 (`train_gated_bf16.py` + explicit model-level `DispatchLinear` fallback policy): bias-free residual SwiGLU block with frozen teacher targets, 45 changing minibatches, primary (1024/1024/2048) and held-out (768/768/2304) shapes × seeds 1769 & 792, update-20 checkpoint reload + `strict=True` stock compatibility, full memory breakdown, and unsupported `M=1000` fallback count verification.
-   - Leave AC 45-update primary confirmation as the final gate before changing the default BF16 kernel.
-
-## Commands
-
-Run from the project root. The launcher selects GPU 0 and the local ROCm compatibility target for the process only. The physical GPU is gfx1032. The profiling command needs `rocprofv3`, ROCtx and the LLVM tools in `/opt/rocm`. `telemetry` expects the laptop's specific hwmon sensors. Use a fresh directory so the recorded evidence is not overwritten.
-
-```bash
-cd ~/dev/rdna2-bf16
-out=$(mktemp -d)
-./autoresearch.sh test
-./autoresearch.sh profile > "$out/profile.json"
-./autoresearch.sh copies > "$out/copies.json"
-./autoresearch.sh telemetry > "$out/telemetry.json"
-./autoresearch.sh train > "$out/train.json"
-# After adding clock sampling to the paired sweep, if batch 128 is relevant:
-./autoresearch.sh sweep rows32 --batch 128 > "$out/rows32-128.json"
-```
-
-The stored phase 3 reports contain per-step grouped timings and static metadata, not raw profiler CSVs. The launcher removes temporary CSVs after making the report. To retain raw traces for new analysis, change the output directory and cleanup in `autoresearch.sh` before running. Record decisions and evidence paths in `autoresearch.jsonl`.
+1. **AC primary-protocol promotion gate** (when plugged into AC power, `quiet` profile):
+   ```bash
+   cd ~/dev/rdna2-bf16
+   out=$(mktemp -d)
+   ./autoresearch.sh confirm reg8x8 --start-perm 0 > "$out/confirm-reg8x8-ac-1.json"
+   ./autoresearch.sh confirm reg8x8 --start-perm 3 > "$out/confirm-reg8x8-ac-2.json"
+   ./autoresearch.sh confirm reg8x8 --start-perm 4 > "$out/confirm-reg8x8-ac-3.json"
+   ```
+   Promote `reg8x8` to the default only if `ac_online_start == ac_online_end == True`, clean tree, all correctness & exact control/reg8x8 state checks pass, and ≥2 of 3 processes show ≥5% all-round full-step reduction vs 4×4 control without order reversal. Keep `kernel="control"` selectable for one-line rollback.
+2. **Real-model / real-dataset throughput validation (future work):** choose a user-approved model and dataset fitting in 8 GB VRAM, wire `DispatchLinear(policy="auto", kernel="reg8x8")`, verify fallback counts, and measure end-to-end tokens/s or examples/s at equal optimization progress vs stock BF16.

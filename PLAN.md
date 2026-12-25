@@ -1,6 +1,6 @@
 # BF16 training plan for the Radeon RX 6700S
 
-**Status:** Milestones 1 and 2 passed. Milestone 3 profiling, clock calibration, and the 5-variant bounded sweep are complete: `reg8x8` (`64×64` output, `8×8` register tile, 64 threads) is the leading finalist (+10.57% pooled diagnostic full-step reduction vs 4×4 control, zero spills, exact bitwise outputs), with `reg8` as runner-up; `rows32`, `unroll8`, and `lds_prefetch` were rejected. Keep the 4×4 control default unchanged pending AC confirmation while proceeding to finalist selection, 3-backend stock validation, and Milestone 4. [Handoff and next experiments](handoff.md) · [Measurements](autoresearch.md) · [Raw evidence](results/bf16/).
+**Status:** Milestones 1–3 and synthetic Milestone 4 validation are complete. `reg8x8` (`64×64` output tile, `8×8` register tile, 64 threads, zero spills) is selected as the winning opt-in BF16 training kernel (`kernel="reg8x8"`, built as `linear_reg8x8.so`), with exact tensor equality against the 4×4 control across all tested shapes, 45-update autoencoder confirmation (6.27× stock, −11.57% vs 4×4 on battery), and 5/5 residual SwiGLU Milestone 4 cases (5.06–6.56× stock, −9.85% to −12.01% vs 4×4, 48/48 paired wins, 40/40 clock-matched wins). The 4×4 `control` kernel remains the default pending 3-process AC primary confirmation; real-model/dataset throughput validation is future work. [README](README.md) · [Handoff](handoff.md) · [Measurements](autoresearch.md) · [Raw evidence](results/bf16/).
 
 ## Decision and scope
 

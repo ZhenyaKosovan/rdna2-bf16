@@ -38,31 +38,37 @@ Each process times backward with a retained graph and no optimizer update, then 
 
 ## Adapter contract
 
-`rdna2.BF16Linear` has the same parameters as `torch.nn.Linear`. It is opt-in. The kernel supports first-order gradients, an optional bias and positive 2D matrix dimensions M, N and K divisible by 64. Use the same device environment as the launcher. No global operator patch is applied.
+`rdna2.BF16Linear` has the same parameters as `torch.nn.Linear`. It is opt-in and supports `kernel="control"` (4×4 default, `linear.so`) and `kernel="reg8x8"` (8×8 validated opt-in, `linear_reg8x8.so`). `rdna2.DispatchLinear` adds explicit model-level `policy` (`"stock"`, `"strict"`, `"auto"`) with fallback reason counting for unsupported shapes, keeping standard `nn.Linear` checkpoint keys (`strict=True` compatible) and never silently catching HIP launch failures.
 
 ```python
 import torch
-from rdna2 import BF16Linear
+from rdna2 import BF16Linear, DispatchLinear
 
-layer = BF16Linear(1024, 2048, device="cuda")
-optimizer = torch.optim.AdamW(layer.parameters(), lr=1e-3)
-x = torch.randn(1024, 1024, device="cuda")
-optimizer.zero_grad(set_to_none=True)
-with torch.autocast("cuda", dtype=torch.bfloat16):
-    loss = layer(x).float().square().mean()
-loss.backward()
-optimizer.step()
+# Strict opt-in layer (control 4x4 default, or kernel="reg8x8")
+layer = BF16Linear(1024, 2048, device="cuda", kernel="reg8x8")
+
+# Model-level integration with explicit stock fallback on unsupported shapes
+safe_layer = DispatchLinear(1024, 2048, bias=False, policy="auto", kernel="reg8x8", device="cuda")
 ```
+
+One-line rollback: switch `kernel="control"` to return to 4×4, or `policy="stock"` to run standard PyTorch BF16 with no checkpoint conversion.
 
 The HIP kernel in `linear.hip` widens BF16 values in registers and accumulates in FP32. The GPU does not gain native BF16 dot-product instructions. Direct backward loads the original contiguous matrices and interleaves adjacent reduction rows on-chip. `backward_impl="copy"` is a correctness control. Arbitrary strided inputs may still require normalization. The separate `rdna2.linear` inference operator does not support training. Run `./autoresearch.sh` for BF16 projection timings or `./autoresearch.sh mlp` for the BF16 gated-block benchmark.
 
-## Phase 3: GPU profile, clock calibration, and bounded kernel sweep
+## Phase 3 & Phase 4: profiling, bounded sweep, finalist selection, and Milestone 4 validation
 
-The adapter's forward and gradient projections accounted for 77.1–77.9% of summed GPU kernel dispatch time in two ROCm traces. The separate telemetry run reproduced the latency change when the GPU clock dropped. These diagnostics are not additional samples for the full-step results above.
+The adapter's forward and gradient projections accounted for 77.1–77.9% of summed GPU kernel dispatch time in two ROCm traces. Clock-aware paired sweeps (`sweep_bf16.py` + frozen `clock_matched_v2`) were calibrated on AC (22/24 clock-matched pairs, −1.26% to +0.05%) and under battery diagnostic 16-step rounds (20/24 matched pairs, −1.77% to +0.36%; battery 5-step windows were unstable due to ~60–70 ms power-throttling oscillation).
 
-Clock-aware paired sweeps (`sweep_bf16.py` + `clock_matched_v2`) were calibrated on AC (22/24 clock-matched pairs, −1.26% to +0.05%) and under battery diagnostic 16-step rounds (20/24 matched pairs, −1.77% to +0.36%). Five bounded kernel variants were evaluated against the 64×64, 4×4, unroll-4 control:
+Five bounded kernel variants were screened against the 64×64, 4×4, unroll-4 control (battery diagnostic 16-step protocol, `ac_online=False`, kept separate from historical AC runs):
 - `rows32`, `unroll8`, and `lds_prefetch` were rejected.
-- `reg8` (8×4 register tile, 128 threads, 0 spills) achieved +6.28%/+8.81%/+6.15% all-round reductions (20/20 clock-matched wins) and is retained as runner-up.
-- **`reg8x8`** (8×8 register tile, 64 threads, VGPR 138/137/134, 0 spills) achieved **+11.08%/+11.26%/+9.38%** all-round reductions (**−10.57% pooled**, 15/15 clock-matched wins, 36/36 exact bitwise checks) and is the leading experimental finalist.
+- `reg8` (8×4 register tile, 128 threads, VGPR 78/79/78, 0 spills): +6.28%, +8.81%, +6.15% (20/20 clock-matched wins; runner-up).
+- **`reg8x8`** (8×8 register tile, 64 threads, VGPR 138/137/134, 0 spills): **+11.08%, +11.26%, +9.38%** (**−10.57% pooled**, 15/15 clock-matched wins; selected over `reg8` directly in 3/3 runs at +5.76%, +3.73%, +3.53%, 21/21 clock-matched wins).
 
-The 64-row 4×4 control remains the default pending AC primary-protocol confirmation and Milestone 4 validation. See [handoff.md](handoff.md) for full details and next steps. The pre-change experiments remain available in Git at `2442160`.
+Phase 4 validation (`results/bf16/phase4/`, battery regime):
+- **3-backend 45-update autoencoder confirmation** (`confirm-reg8x8-1.json`): 0.0823% max initial relative L2 vs stock, 0.00095% final MSE gap vs stock, exact tensor equality between 4×4 control and `reg8x8` on initial and final parameters, gradients, and AdamW moments; **6.27×** full-step speedup vs stock (41.95 → 6.69 ms, −11.57% vs 4×4) and **10.89×** backward speedup vs stock (30.96 → 2.84 ms, −12.53% vs 4×4). Note: per-round clock differences occurred during the 45-update battery run, so AC 3-process confirmation remains the default-promotion gate.
+- **5-case residual SwiGLU validation** (`gated-validate-reg8x8-v2.json`): changing minibatches with frozen FP32 teacher targets across primary (`1024×1024×2048`) and held-out (`768×768×2304`) shapes × seeds `1769` and `792`, plus unsupported `M=1000`. Max initial relative L2 0.1143%, max final held-out MSE gap vs stock 0.00034%, exact update-20 checkpoint reload (parameters, gradients, optimizer moments, and eval loss) + `strict=True` stock reload compatibility, exact 135/135 `unaligned_tile_dim` fallback on `M=1000`, and lower model-attributable step peak memory than stock (128.0 vs 146.0 MiB primary; 106.6 vs 128.3 MiB held-out; identical between `reg8x8` and 4×4 control).
+- **3-process gated SwiGLU benchmarks** (`gated-bench-reg8x8-diag16-{1,2,3}.json`, 16 steps/round):
+  - Primary (`1024×1024×2048`): **6.45×, 6.56×, 6.24×** vs stock; **+12.01%, +11.70%, +11.46%** vs 4×4 control (24/24 paired wins, 22/22 clock-matched wins). Note: primary stock comparisons experienced long sampler gaps (up to 174 ms) while control-vs-`reg8x8` telemetry had zero read errors and full clock-matched coverage.
+  - Held-out (`768×768×2304`): **5.11×, 5.12×, 5.06×** vs stock; **+9.85%, +10.09%, +10.28%** vs 4×4 control (24/24 paired wins, 18/18 clock-matched wins). Note: held-out stock Run 1/3 had `insufficient_pairs` under `clock_matched_v2` while Run 2 qualified (4/8); all three control-vs-`reg8x8` runs qualified.
+
+The 4×4 control remains the default pending AC 3-process confirmation. See [README.md](README.md) and [handoff.md](handoff.md) for usage, rollback, and AC promotion commands. The pre-change experiments remain available in Git at `2442160`.
