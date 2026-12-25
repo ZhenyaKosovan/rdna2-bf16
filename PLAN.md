@@ -1,6 +1,6 @@
 # BF16 training plan for the Radeon RX 6700S
 
-**Status:** Milestones 1 and 2 passed. Milestone 3 profiling is complete. The bounded sweep stopped after repeated full-step slowdowns with 32 rows. Keep 64 rows. [Handoff and next experiments](handoff.md) · [Measurements](autoresearch.md) · [Raw evidence](results/bf16/).
+**Status:** Milestones 1 and 2 passed. Milestone 3 profiling, clock calibration, and the 5-variant bounded sweep are complete: `reg8x8` (`64×64` output, `8×8` register tile, 64 threads) is the leading finalist (+10.57% pooled diagnostic full-step reduction vs 4×4 control, zero spills, exact bitwise outputs), with `reg8` as runner-up; `rows32`, `unroll8`, and `lds_prefetch` were rejected. Keep the 4×4 control default unchanged pending AC confirmation while proceeding to finalist selection, 3-backend stock validation, and Milestone 4. [Handoff and next experiments](handoff.md) · [Measurements](autoresearch.md) · [Raw evidence](results/bf16/).
 
 ## Decision and scope
 

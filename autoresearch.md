@@ -56,8 +56,13 @@ optimizer.step()
 
 The HIP kernel in `linear.hip` widens BF16 values in registers and accumulates in FP32. The GPU does not gain native BF16 dot-product instructions. Direct backward loads the original contiguous matrices and interleaves adjacent reduction rows on-chip. `backward_impl="copy"` is a correctness control. Arbitrary strided inputs may still require normalization. The separate `rdna2.linear` inference operator does not support training. Run `./autoresearch.sh` for BF16 projection timings or `./autoresearch.sh mlp` for the BF16 gated-block benchmark.
 
-## Phase 3: GPU profile and row-tile sweep
+## Phase 3: GPU profile, clock calibration, and bounded kernel sweep
 
 The adapter's forward and gradient projections accounted for 77.1–77.9% of summed GPU kernel dispatch time in two ROCm traces. The separate telemetry run reproduced the latency change when the GPU clock dropped. These diagnostics are not additional samples for the full-step results above.
 
-The 32-row candidate lost all eight paired rounds at batch 1024 and five of eight at batch 512. The 64-row control remains the default. See [handoff.md](handoff.md) for phase timings, correctness checks, limitations, commands and the next decision. The pre-change experiments remain available in Git at `2442160`.
+Clock-aware paired sweeps (`sweep_bf16.py` + `clock_matched_v2`) were calibrated on AC (22/24 clock-matched pairs, −1.26% to +0.05%) and under battery diagnostic 16-step rounds (20/24 matched pairs, −1.77% to +0.36%). Five bounded kernel variants were evaluated against the 64×64, 4×4, unroll-4 control:
+- `rows32`, `unroll8`, and `lds_prefetch` were rejected.
+- `reg8` (8×4 register tile, 128 threads, 0 spills) achieved +6.28%/+8.81%/+6.15% all-round reductions (20/20 clock-matched wins) and is retained as runner-up.
+- **`reg8x8`** (8×8 register tile, 64 threads, VGPR 138/137/134, 0 spills) achieved **+11.08%/+11.26%/+9.38%** all-round reductions (**−10.57% pooled**, 15/15 clock-matched wins, 36/36 exact bitwise checks) and is the leading experimental finalist.
+
+The 64-row 4×4 control remains the default pending AC primary-protocol confirmation and Milestone 4 validation. See [handoff.md](handoff.md) for full details and next steps. The pre-change experiments remain available in Git at `2442160`.
