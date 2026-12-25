@@ -1,0 +1,134 @@
+{
+  "gpu": "AMD Radeon RX 6700S",
+  "torch": "2.15.0",
+  "hip": "7.15.0",
+  "seed": 1769,
+  "batch": 1024,
+  "initial_mse": 1.0306233167648315,
+  "warmup": 5,
+  "steps_per_round": 5,
+  "total_steps": 45,
+  "adapter_relative_l2": {
+    "fp16_amp": {
+      "prediction": 0.0,
+      "input": 1.8833341528079472e-05,
+      "0.weight": 0.0,
+      "0.bias": 0.0,
+      "2.weight": 0.0,
+      "2.bias": 0.0
+    },
+    "fp16": {
+      "prediction": 0.0,
+      "input": 0.0001545813138363883,
+      "0.weight": 0.0,
+      "0.bias": 0.0,
+      "2.weight": 0.0,
+      "2.bias": 0.0
+    }
+  },
+  "fp32": {
+    "updates": 45,
+    "final_mse": 0.019365843385457993,
+    "loss_scale": 1.0,
+    "parameter_dtype": "torch.float32",
+    "moment_dtype": "torch.float32",
+    "adam_eps": 1e-08,
+    "nonzero_second_moments": 4197376,
+    "median_step_ms": 13.519211200400605,
+    "round_ms_per_step": [
+      13.359953599865548,
+      13.834917399799451,
+      13.707395799428923,
+      13.016628599871183,
+      13.375522599380929,
+      13.523869000346167,
+      13.514553400455043,
+      13.571276000584476
+    ]
+  },
+  "fp16_amp": {
+    "updates": 45,
+    "final_mse": 0.01936611346900463,
+    "loss_scale": 65536.0,
+    "parameter_dtype": "torch.float32",
+    "moment_dtype": "torch.float32",
+    "adam_eps": 1e-08,
+    "nonzero_second_moments": 4197376,
+    "median_step_ms": 9.268647100179805,
+    "round_ms_per_step": [
+      8.828309200180229,
+      8.688582800095901,
+      9.271804200398037,
+      9.119660400028806,
+      9.414365600241581,
+      9.265489999961574,
+      9.71528660011245,
+      9.387180599878775
+    ]
+  },
+  "fp16_amp_adapter": {
+    "updates": 45,
+    "final_mse": 0.01936611346900463,
+    "loss_scale": 65536.0,
+    "parameter_dtype": "torch.float32",
+    "moment_dtype": "torch.float32",
+    "adam_eps": 1e-08,
+    "nonzero_second_moments": 4197376,
+    "median_step_ms": 12.143057199864415,
+    "round_ms_per_step": [
+      12.090164799883496,
+      12.195949599845335,
+      11.686553000618005,
+      12.376184000459034,
+      12.244313999690348,
+      12.44750180048868,
+      11.607279800227843,
+      11.802798999997322
+    ]
+  },
+  "fp16": {
+    "updates": 45,
+    "final_mse": 0.3506630063056946,
+    "loss_scale": 1.0,
+    "parameter_dtype": "torch.float16",
+    "moment_dtype": "torch.float16",
+    "adam_eps": 0.0001,
+    "nonzero_second_moments": 0,
+    "median_step_ms": 6.985703799728071,
+    "round_ms_per_step": [
+      6.839748800121015,
+      6.996398999763187,
+      7.456444799754536,
+      6.345743000565562,
+      7.270088799850782,
+      6.422376800037455,
+      7.099200000084238,
+      6.975008599692956
+    ]
+  },
+  "fp16_adapter": {
+    "updates": 45,
+    "final_mse": 0.3506630063056946,
+    "loss_scale": 1.0,
+    "parameter_dtype": "torch.float16",
+    "moment_dtype": "torch.float16",
+    "adam_eps": 0.0001,
+    "nonzero_second_moments": 0,
+    "median_step_ms": 10.142978899966693,
+    "round_ms_per_step": [
+      9.947290400305064,
+      10.42691120019299,
+      9.749092400306836,
+      10.882801399566233,
+      10.154401399631752,
+      10.371452999970643,
+      10.131556400301633,
+      9.965750999981537
+    ]
+  },
+  "speedup": 1.4585959584261592,
+  "adapter_speedup_vs_stock": {
+    "fp16_amp": 0.7632877740445211,
+    "fp16": 0.688723092951619
+  }
+}

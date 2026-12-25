@@ -1,0 +1,174 @@
+"""RX 6700S linear layers: BF16 inference and tiled FP16 training. See linear.hip."""
+
+import ctypes as ct
+from functools import cache
+from pathlib import Path
+
+import torch
+
+
+@cache
+def _load(device, symbol="bf16_linear"):
+    gpu = torch.cuda.get_device_properties(device)
+    if "6700S" not in gpu.name or gpu.gcnArchName.split(":")[0] != "gfx1030":
+        raise ValueError("requires RX 6700S and the gfx1030 ROCm compatibility target")
+    lib = ct.CDLL(str(Path(__file__).with_name("linear.so")))
+    fn = getattr(lib, symbol)
+    pointers, dims = {"bf16_linear": (3, 4), "fp16_linear": (4, 3), "fp16_backward": (5, 3)}[symbol]
+    fn.argtypes = [ct.c_void_p] * pointers + [ct.c_int] * dims + [ct.c_void_p]
+    fn.restype = ct.c_int
+    return fn
+
+
+VARIANTS = {"wave1": 1, "wave2": 2, "wave4": 4, "tile32": 32, "tile64": 64}
+
+
+def select_kernel(m, n, k):
+    """Shape heuristic from the RX 6700S sweeps, not a universal optimum."""
+    if m == 1:
+        return "wave1"
+    if n % 64 == 0 and k % 32 == 0 and m >= 128:
+        if m >= 256 and m % 64 == 0:
+            return "tile64"
+        if m % 32 == 0:
+            return "tile32"
+    if n % 4 == 0 and not (m == 8 and n >= 8192):
+        return "wave4"
+    return "wave2" if n % 2 == 0 else "wave1"
+
+
+def linear(x, weight, *, out=None, variant="auto"):
+    """Forward-only X[M,K] @ W[N,K]. BF16 in/out, FP32 accumulation, no bias."""
+    if x.ndim != 2 or weight.ndim != 2 or x.shape[1] != weight.shape[1]:
+        raise ValueError("expected X[M,K] and W[N,K]")
+    m, k = x.shape
+    n = weight.shape[0]
+    if not x.is_cuda or not torch.version.hip or x.device.index != torch.cuda.current_device():
+        raise ValueError("X must be on the current ROCm device")
+    if torch.is_grad_enabled() and (x.requires_grad or weight.requires_grad):
+        raise ValueError("forward only; use torch.inference_mode()")
+    if min(m, n, k) <= 0 or m > 65535 * 8 or max(m * n, m * k, n * k) > 2**31 - 1:
+        raise ValueError("invalid or oversized matrix")
+    if variant == "auto":
+        variant = select_kernel(m, n, k)
+    if variant not in VARIANTS:
+        raise ValueError(f"unknown kernel: {variant}")
+    code = VARIANTS[variant]
+    if code in (32, 64):
+        if m % code or n % 64 or k % 32:
+            raise ValueError(f"{variant} needs complete tiles of {code} x 64 x 32")
+    elif n % code or (m != 1 and m % 8) or k % 8:
+        raise ValueError(f"{variant} needs M=1 or multiple of 8, N divisible by {code}, K multiple of 8")
+    for t in (x, weight) if out is None else (x, weight, out):
+        if (t.dtype != torch.bfloat16 or t.device != x.device or
+                not t.is_contiguous() or t.is_neg()):
+            raise ValueError("expected contiguous BF16 tensors on one GPU")
+    if (x.data_ptr() | weight.data_ptr()) % 16:
+        raise ValueError("input addresses must be 16-byte aligned")
+    if out is None:
+        out = x.new_empty((m, n))
+    else:
+        if out.shape != (m, n) or out.requires_grad:
+            raise ValueError("expected a writable inference output [M,N]")
+        for t in (x, weight):
+            if (out.data_ptr() < t.data_ptr() + t.nbytes and
+                    t.data_ptr() < out.data_ptr() + out.nbytes):
+                raise ValueError("output overlaps an input")
+        torch.autograd.graph.increment_version(out)
+    stream = torch.cuda.current_stream().cuda_stream
+    launch = _load(x.device.index)
+    status = launch(x.data_ptr(), weight.data_ptr(), out.data_ptr(), m, n, k, code, stream)
+    if status:
+        raise RuntimeError(f"HIP launch failed with status {status}")
+    return out
+
+
+def _half_mm(x, weight, bias=None):
+    """Launch A @ B.T with packed FP16 operands on PyTorch's current stream."""
+    m, k = x.shape
+    n = weight.size(0)
+    x, weight = x.contiguous(), weight.contiguous()
+    if (x.data_ptr() | weight.data_ptr()) % 16:
+        raise ValueError("FP16 matrix addresses must be 16-byte aligned")
+    out = x.new_empty((m, n))
+    launch = _load(x.device.index, "fp16_linear")
+    status = launch(x.data_ptr(), weight.data_ptr(), None if bias is None else bias.data_ptr(),
+                    out.data_ptr(), m, n, k, torch.cuda.current_stream().cuda_stream)
+    if status:
+        raise RuntimeError(f"FP16 HIP launch failed with status {status}")
+    return out
+
+
+def _direct_grads(x, weight, dy, need_x, need_w):
+    dx = torch.empty_like(x) if need_x else None
+    dw = torch.empty_like(weight) if need_w else None
+    launch = _load(x.device.index, "fp16_backward")
+    status = launch(x.data_ptr(), weight.data_ptr(), dy.data_ptr(),
+                    dx.data_ptr() if need_x else None, dw.data_ptr() if need_w else None,
+                    x.size(0), weight.size(0), x.size(1), torch.cuda.current_stream().cuda_stream)
+    if status:
+        raise RuntimeError(f"FP16 backward HIP launch failed with status {status}")
+    return dx, dw
+
+
+class _LinearFP16(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, weight, bias, backward_impl):
+        ctx.backward_impl = backward_impl
+        ctx.save_for_backward(x, weight)
+        return _half_mm(x, weight, bias)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, dy):
+        x, weight = ctx.saved_tensors
+        need_x, need_w, need_b, _ = ctx.needs_input_grad
+        dy = dy.resolve_neg().contiguous()
+        if ctx.backward_impl == "direct":
+            dx, dw = _direct_grads(x, weight, dy, need_x, need_w)
+        else:
+            # Original baseline: _half_mm materializes these transpose views.
+            dx = _half_mm(dy, weight.T) if need_x else None
+            dw = _half_mm(dy.T, x.T) if need_w else None
+        db = dy.sum(dim=0) if need_b else None
+        return dx, dw, db, None
+
+
+def fp16_linear(x, weight, bias=None, *, backward_impl="direct"):
+    """FP16 linear with first-order gradients. M, N and K must be multiples of 64."""
+    if backward_impl not in ("copy", "direct"):
+        raise ValueError("backward_impl must be 'copy' or 'direct'")
+    if x.ndim != 2 or weight.ndim != 2 or x.size(1) != weight.size(1):
+        raise ValueError("expected X[M,K] and W[N,K]")
+    m, k = x.shape
+    n = weight.size(0)
+    if bias is not None and bias.shape != (n,):
+        raise ValueError("expected bias[N]")
+    if min(m, n, k) <= 0 or m % 64 or n % 64 or k % 64:
+        raise ValueError("FP16 training requires M, N and K to be positive multiples of 64")
+    if max(m, n, k) > 65535 * 64 or max(m * n, m * k, n * k) > 2**31 - 1:
+        raise ValueError("oversized matrix")
+    if not torch.version.hip or not x.is_cuda or x.device.index != torch.cuda.current_device():
+        raise ValueError("expected the current ROCm device")
+    amp = torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.float16
+    for t in (x, weight, bias):
+        if t is None:
+            continue
+        if t.layout != torch.strided or t.device != x.device or t.is_neg():
+            raise ValueError("expected strided tensors on the same GPU without lazy negation")
+        if t.dtype != torch.float16 and not (amp and t.dtype == torch.float32):
+            raise ValueError("expected FP16 inputs or FP32 under FP16 autocast")
+    # Cast outside the Function so autograd restores FP32 master gradients in AMP.
+    b = None if bias is None else bias.half().contiguous()
+    return _LinearFP16.apply(x.half().contiguous(), weight.half().contiguous(), b, backward_impl)
+
+
+class FP16Linear(torch.nn.Linear):
+    """nn.Linear-compatible parameters; use FP16 autocast or explicitly call .half()."""
+
+    def __init__(self, *args, backward_impl="direct", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.backward_impl = backward_impl
+
+    def forward(self, input):
+        return fp16_linear(input, self.weight, self.bias, backward_impl=self.backward_impl)

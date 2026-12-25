@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+# Match the installed rocBLAS/PyTorch code objects. Only affects this process.
+export HIP_VISIBLE_DEVICES=0 HSA_OVERRIDE_GFX_VERSION=10.3.0 OMP_NUM_THREADS=2
+ulimit -c 0
+if [[ ! -f linear.so || linear.hip -nt linear.so || autoresearch.sh -nt linear.so ]]; then
+    hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared --offload-arch=gfx1030 linear.hip -o linear.so
+fi
+run=(uv run --offline --no-project --python /usr/bin/python python -u)
+case ${1:-} in
+    test) exec "${run[@]}" -m unittest -v test_linear ;;
+    mlp)  exec "${run[@]}" bench_mlp.py ;;
+    train) shift; exec "${run[@]}" train_fp16.py "$@" ;;
+esac
+exec "${run[@]}" benchmark.py "$@"
