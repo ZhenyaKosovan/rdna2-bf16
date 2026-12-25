@@ -107,6 +107,9 @@ def run_existing_suites_against(cand_mod):
     orig_bf16_linear = test_bf16.bf16_linear
     orig_BF16Linear = test_bf16.BF16Linear
     orig_DispatchLinear = test_bf16.DispatchLinear
+    orig_replace_linear = test_bf16.replace_linear
+    orig_dispatch_summary = test_bf16.dispatch_summary
+    orig_reset_dispatch_stats = test_bf16.reset_dispatch_stats
     orig_linear = test_linear.linear
     orig_fp16_linear = test_linear.fp16_linear
     try:
@@ -114,6 +117,9 @@ def run_existing_suites_against(cand_mod):
         test_bf16.bf16_linear = cand_mod.bf16_linear
         test_bf16.BF16Linear = cand_mod.BF16Linear
         test_bf16.DispatchLinear = cand_mod.DispatchLinear
+        test_bf16.replace_linear = cand_mod.replace_linear
+        test_bf16.dispatch_summary = cand_mod.dispatch_summary
+        test_bf16.reset_dispatch_stats = cand_mod.reset_dispatch_stats
         test_linear.linear = cand_mod.linear
         test_linear.fp16_linear = cand_mod.fp16_linear
         loader = unittest.TestLoader()
@@ -133,6 +139,9 @@ def run_existing_suites_against(cand_mod):
         test_bf16.bf16_linear = orig_bf16_linear
         test_bf16.BF16Linear = orig_BF16Linear
         test_bf16.DispatchLinear = orig_DispatchLinear
+        test_bf16.replace_linear = orig_replace_linear
+        test_bf16.dispatch_summary = orig_dispatch_summary
+        test_bf16.reset_dispatch_stats = orig_reset_dispatch_stats
         test_linear.linear = orig_linear
         test_linear.fp16_linear = orig_fp16_linear
 

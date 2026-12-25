@@ -4,7 +4,8 @@ import unittest
 
 import torch
 
-from rdna2 import BF16Linear, DispatchLinear, bf16_linear
+from rdna2 import (BF16Linear, DispatchLinear, bf16_linear, dispatch_summary,
+                   replace_linear, reset_dispatch_stats)
 
 
 class BF16TrainingTests(unittest.TestCase):
@@ -117,13 +118,21 @@ class BF16TrainingTests(unittest.TestCase):
         self.assertEqual(y_fp16.dtype, torch.float16)
         self.assertEqual(layer_auto.fallback_counts["unsupported_autocast_dtype"], 1)
 
-        # Misaligned contiguous BF16 buffer, rank-3, FP32 without autocast, lazy negation, CPU
+        # Misaligned contiguous BF16 buffer, 1D/unaligned-3D, FP32 without autocast, lazy negation, CPU
         layer_bf = DispatchLinear(64, 128, bias=False, policy="auto", device="cuda").bfloat16()
         shifted = x_ok.new_zeros(4097)[1:].view(64, 64)
         layer_bf(shifted)
         self.assertEqual(layer_bf.fallback_counts["misaligned_buffer"], 1)
-        layer_bf(x_ok.view(2, 32, 64))
+        # Aligned 3D [2, 32, 64] (M_flat = 64) now succeeds via adapter!
+        y_3d = layer_bf(x_ok.view(2, 32, 64))
+        self.assertEqual(y_3d.shape, (2, 32, 128))
+        self.assertEqual(layer_bf.adapter_calls, 1)
+        # 1D input falls back as unsupported_shape
+        layer_bf(x_ok[0])
         self.assertEqual(layer_bf.fallback_counts["unsupported_shape"], 1)
+        # Unaligned 3D [2, 30, 64] (M_flat = 60) falls back as unaligned_tile_dim
+        layer_bf(torch.randn((2, 30, 64), dtype=torch.bfloat16, device="cuda"))
+        self.assertEqual(layer_bf.fallback_counts["unaligned_tile_dim"], 1)
         lazy_neg = torch._neg_view(x_ok)
         self.assertTrue(lazy_neg.is_neg())
         self.assertEqual(layer_bf.unsupported_reason(lazy_neg), "unsupported_layout")
@@ -227,3 +236,139 @@ class BF16TrainingTests(unittest.TestCase):
         for (_, pc), (_, po) in zip(m_ctrl.named_parameters(), m_opt.named_parameters(), strict=True):
             self.assertTrue(torch.equal(pc.detach(), po.detach()))
             self.assertTrue(torch.equal(pc.grad, po.grad))
+
+    def test_nd_activations_and_leaf_gradients(self):
+        rng = torch.Generator().manual_seed(1769)
+        w_base = torch.randn((128, 64), generator=rng).cuda()
+        b_base = torch.randn((128,), generator=rng).cuda()
+
+        # 1) Contiguous 3D [2, 32, 64] and 4D [2, 4, 8, 64] match explicit 2D flattening exactly
+        for shape in ((2, 32, 64), (2, 4, 8, 64)):
+            with self.subTest(shape=shape):
+                x_base = torch.randn(shape, generator=rng).cuda()
+                dy = torch.randn((*shape[:-1], 128), generator=rng).bfloat16().cuda()
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    x_nd = x_base.clone().requires_grad_()
+                    w_nd = w_base.clone().requires_grad_()
+                    b_nd = b_base.clone().requires_grad_()
+                    y_nd = bf16_linear(x_nd, w_nd, b_nd)
+                    g_nd = torch.autograd.grad(y_nd, (x_nd, w_nd, b_nd), dy)
+
+                    x_2d = x_base.reshape(-1, 64).clone().requires_grad_()
+                    w_2d = w_base.clone().requires_grad_()
+                    b_2d = b_base.clone().requires_grad_()
+                    y_2d = bf16_linear(x_2d, w_2d, b_2d)
+                    g_2d = torch.autograd.grad(y_2d, (x_2d, w_2d, b_2d), dy.reshape(-1, 128))
+
+                self.assertEqual(y_nd.shape, (*shape[:-1], 128))
+                self.assertTrue(torch.equal(y_nd, y_2d.reshape(*shape[:-1], 128)))
+                self.assertTrue(torch.equal(g_nd[0], g_2d[0].reshape(shape)))
+                self.assertTrue(torch.equal(g_nd[1], g_2d[1]))
+                self.assertTrue(torch.equal(g_nd[2], g_2d[2]))
+
+        # 2) Non-contiguous transposed 3D view & expanded zero-stride input: check leaf gradients
+        leaf = torch.randn((32, 2, 64), generator=rng).cuda().requires_grad_()
+        w = w_base.clone().requires_grad_()
+        dy = torch.randn((2, 32, 128), generator=rng).bfloat16().cuda()
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            y_t = bf16_linear(leaf.transpose(0, 1), w)
+        g_leaf, g_w = torch.autograd.grad(y_t, (leaf, w), dy)
+        leaf_ref = leaf.detach().clone().requires_grad_()
+        w_ref = w.detach().clone().requires_grad_()
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            y_ref = bf16_linear(leaf_ref.transpose(0, 1).contiguous().reshape(64, 64), w_ref).reshape(2, 32, 128)
+        g_leaf_ref, g_w_ref = torch.autograd.grad(y_ref, (leaf_ref, w_ref), dy)
+        self.assertTrue(torch.equal(g_leaf, g_leaf_ref))
+        self.assertTrue(torch.equal(g_w, g_w_ref))
+
+        # Expanded zero-stride input: [1, 1, 64].expand(2, 32, 64)
+        base_row = torch.randn((1, 1, 64), generator=rng).cuda().requires_grad_()
+        w_exp = w_base.clone().requires_grad_()
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            y_exp = bf16_linear(base_row.expand(2, 32, 64), w_exp)
+        g_row, = torch.autograd.grad(y_exp, (base_row,), dy)
+        self.assertEqual(g_row.shape, (1, 1, 64))
+        self.assertTrue(torch.isfinite(g_row).all().item())
+
+        # 3) 1D, 0D, and empty dims rejected strictly
+        w_bf = w_base.bfloat16()
+        for bad in (
+            torch.randn((64,), dtype=torch.bfloat16, device="cuda"),
+            torch.tensor(1.0, dtype=torch.bfloat16, device="cuda"),
+            torch.empty((0, 64, 64), dtype=torch.bfloat16, device="cuda"),
+        ):
+            with self.assertRaises(ValueError):
+                bf16_linear(bad, w_bf)
+
+    def test_replace_linear_and_dispatch_summary(self):
+        class CustomLinearSub(torch.nn.Linear):
+            pass
+
+        class TinyModel(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.embed = torch.nn.Embedding(128, 64)
+                self.proj = torch.nn.Linear(64, 128, bias=False)
+                self.shared = torch.nn.Linear(128, 64)
+                self.shared_alias = self.shared
+                self.custom = CustomLinearSub(64, 64)
+                self.lm_head = torch.nn.Linear(64, 128, bias=False)
+                # Tied weight with embedding
+                self.lm_head.weight = self.embed.weight
+                self.unused = torch.nn.Linear(64, 64)
+
+        m = TinyModel().cuda()
+        opt = torch.optim.AdamW(m.parameters(), lr=1e-3)
+        hook_hits = []
+        m.proj.register_forward_hook(lambda _mod, _inp, _out: hook_hits.append(1))
+        orig_proj = m.proj
+        orig_proj_w = m.proj.weight
+        orig_lm_w = m.lm_head.weight
+        m.eval()
+
+        # Skip one alias of shared -> shared instance skipped everywhere; lm_head converted & stays tied
+        ret = replace_linear(m, kernel="control", policy="auto", skip_names=("shared_alias",))
+        self.assertIs(ret, m)
+        self.assertIs(m.proj, orig_proj)
+        self.assertIsInstance(m.proj, DispatchLinear)
+        self.assertIs(m.proj.weight, orig_proj_w)
+        self.assertIs(m.lm_head.weight, m.embed.weight)
+        self.assertIs(m.lm_head.weight, orig_lm_w)
+        self.assertIs(type(m.custom), CustomLinearSub)
+        self.assertIs(type(m.shared), torch.nn.Linear)
+        self.assertIs(type(m.shared_alias), torch.nn.Linear)
+        self.assertFalse(m.proj.training)
+
+        # Idempotent second call
+        replace_linear(m, kernel="control", policy="auto", skip_names=("shared_alias",))
+        self.assertIs(m.proj, orig_proj)
+
+        # Forward + backward updates original optimizer parameter reference and fires existing hook
+        x = torch.randn((2, 32, 64), device="cuda")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            h = m.proj(x)
+            out = m.lm_head(m.shared(h))
+            loss = out.float().square().mean()
+        loss.backward()
+        opt.step()
+        self.assertEqual(len(hook_hits), 1)
+        self.assertGreater(opt.state[orig_proj_w]["step"].item(), 0)
+
+        # Summary reports calls, uncalled module, and JSON-serializability
+        import json
+        summary = dispatch_summary(m)
+        json.dumps(summary)
+        self.assertEqual(summary["adapter_calls"], 2)
+        self.assertEqual(summary["fallback_calls"], 0)
+        self.assertIn("unused", summary["uncalled_modules"])
+
+        # Reset stats
+        reset_dispatch_stats(m)
+        self.assertEqual(dispatch_summary(m)["adapter_calls"], 0)
+
+        # Root bare nn.Linear conversion
+        bare = torch.nn.Linear(64, 64).cuda()
+        bare_w = bare.weight
+        replace_linear(bare, kernel="control")
+        self.assertIsInstance(bare, DispatchLinear)
+        self.assertIs(bare.weight, bare_w)

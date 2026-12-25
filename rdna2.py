@@ -3,6 +3,7 @@
 from collections import Counter
 import ctypes as ct
 from functools import cache
+import math
 from pathlib import Path
 
 import torch
@@ -166,21 +167,25 @@ def _device_supported(device_index):
     return "6700S" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx1030"
 
 
-def _training_unsupported_reason(x, weight, bias, dtype):
+def _training_unsupported_reason(x, weight, bias, dtype, *, allow_nd=False, allow_unaligned_m=False):
     """Return a short reason string if operands violate the tiled training contract."""
     if not torch.version.hip or not x.is_cuda or x.device.index != torch.cuda.current_device():
         return "unsupported_device"
     if not _device_supported(x.device.index):
         return "unsupported_device"
-    if x.ndim != 2 or weight.ndim != 2 or x.size(1) != weight.size(1):
+    if (x.ndim < 2 if allow_nd else x.ndim != 2) or weight.ndim != 2 or x.shape[-1] != weight.shape[1]:
         return "unsupported_shape"
-    m, k = x.shape
-    n = weight.size(0)
+    k = x.shape[-1]
+    n = weight.shape[0]
     if bias is not None and bias.shape != (n,):
         return "unsupported_shape"
-    if min(m, n, k) <= 0 or m % 64 or n % 64 or k % 64:
+    if any(d <= 0 for d in x.shape) or n <= 0 or k <= 0:
+        return "unsupported_shape"
+    m = math.prod(x.shape[:-1])
+    if (not allow_unaligned_m and m % 64) or n % 64 or k % 64:
         return "unaligned_tile_dim"
-    if max(m, n, k) > 65535 * 64 or max(m * n, m * k, n * k) > 2**31 - 1:
+    m_check = ((m + 63) // 64) * 64 if allow_unaligned_m else m
+    if max(m_check, n, k) > 65535 * 64 or max(m_check * n, m_check * k, n * k) > 2**31 - 1:
         return "oversized_matrix"
     autocast_on = torch.is_autocast_enabled("cuda")
     if autocast_on and torch.get_autocast_dtype("cuda") != dtype:
@@ -199,27 +204,44 @@ def _training_unsupported_reason(x, weight, bias, dtype):
     return None
 
 
-def _training_linear(x, weight, bias, backward_impl, dtype, library_name="linear.so"):
+def _prepare_bf16_2d(x, weight, bias, dtype):
+    """Cast outside the custom autograd boundary and flatten N-D inputs to [M, K]."""
+    lead_shape = x.shape[:-1]
+    m_flat = math.prod(lead_shape)
+    k = x.shape[-1]
+    if x.dtype != dtype:
+        x_ready = x.to(dtype=dtype, memory_format=torch.contiguous_format).contiguous()
+    else:
+        x_ready = x.contiguous()
+    x2 = x_ready if x_ready.ndim == 2 else x_ready.reshape(m_flat, k)
+    w2 = weight.to(dtype=dtype, memory_format=torch.contiguous_format).contiguous() if weight.dtype != dtype else weight.contiguous()
+    b2 = None if bias is None else (bias.to(dtype).contiguous() if bias.dtype != dtype else bias.contiguous())
+    return x2, w2, b2, lead_shape
+
+
+def _training_linear(x, weight, bias, backward_impl, dtype, library_name="linear.so", *, allow_nd=False):
     if backward_impl not in ("copy", "direct"):
         raise ValueError("backward_impl must be 'copy' or 'direct'")
-    reason = _training_unsupported_reason(x, weight, bias, dtype)
+    reason = _training_unsupported_reason(x, weight, bias, dtype, allow_nd=allow_nd)
     if reason is not None:
         raise ValueError(f"unsupported {dtype} training operands: {reason}")
-    # Cast outside the Function so autograd restores FP32 master gradients in AMP.
-    b = None if bias is None else bias.to(dtype).contiguous()
-    return _TiledLinear.apply(
-        x.to(dtype).contiguous(), weight.to(dtype).contiguous(), b, backward_impl, library_name
-    )
+    # Cast and flatten outside the Function so autograd restores FP32 master gradients and N-D shapes.
+    x2, w2, b2, lead_shape = _prepare_bf16_2d(x, weight, bias, dtype)
+    y2 = _TiledLinear.apply(x2, w2, b2, backward_impl, library_name)
+    return y2 if len(lead_shape) == 1 else y2.reshape(*lead_shape, weight.shape[0])
 
 
 def bf16_linear(x, weight, bias=None, *, backward_impl="direct", kernel="control"):
-    """BF16 linear with first-order gradients. M, N and K must be multiples of 64.
+    """BF16 linear with first-order gradients.
 
-    kernel selects the compiled HIP library: 'control' (4x4 default) or 'reg8x8' (opt-in 8x8).
+    Accepts X[..., K] (ndim >= 2) with flattened M = prod(X.shape[:-1]), N, and K
+    positive multiples of 64. kernel selects 'control' (4x4 default) or 'reg8x8'.
     """
     if kernel not in BF16_KERNELS:
         raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
-    return _training_linear(x, weight, bias, backward_impl, torch.bfloat16, BF16_KERNELS[kernel])
+    return _training_linear(
+        x, weight, bias, backward_impl, torch.bfloat16, BF16_KERNELS[kernel], allow_nd=True
+    )
 
 
 class BF16Linear(torch.nn.Linear):
@@ -238,6 +260,23 @@ class BF16Linear(torch.nn.Linear):
         )
 
 
+def _init_dispatch_attrs(module, *, policy="auto", kernel="control", adapter=None, backward_impl="direct"):
+    if policy not in ("stock", "strict", "auto"):
+        raise ValueError("policy must be 'stock', 'strict', or 'auto'")
+    if kernel not in BF16_KERNELS:
+        raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
+    if backward_impl not in ("copy", "direct"):
+        raise ValueError("backward_impl must be 'copy' or 'direct'")
+    module.policy = policy
+    module.kernel = kernel
+    module.adapter = adapter
+    module.backward_impl = backward_impl
+    module.adapter_calls = 0
+    module.stock_calls = 0
+    module.intentional_stock_calls = 0
+    module.fallback_counts = Counter()
+
+
 class DispatchLinear(torch.nn.Linear):
     """Model-level BF16 dispatch policy with explicit fallback accounting.
 
@@ -249,32 +288,26 @@ class DispatchLinear(torch.nn.Linear):
     def __init__(self, *args, policy="auto", kernel="control", adapter=None,
                  backward_impl="direct", **kwargs):
         super().__init__(*args, **kwargs)
-        if policy not in ("stock", "strict", "auto"):
-            raise ValueError("policy must be 'stock', 'strict', or 'auto'")
-        if kernel not in BF16_KERNELS:
-            raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
-        if backward_impl not in ("copy", "direct"):
-            raise ValueError("backward_impl must be 'copy' or 'direct'")
-        self.policy = policy
-        self.kernel = kernel
-        self.adapter = adapter
-        self.backward_impl = backward_impl
-        self.adapter_calls = 0
-        self.stock_calls = 0
-        self.fallback_counts = Counter()
+        _init_dispatch_attrs(
+            self, policy=policy, kernel=kernel, adapter=adapter, backward_impl=backward_impl
+        )
 
     def reset_stats(self):
         self.adapter_calls = 0
         self.stock_calls = 0
+        self.intentional_stock_calls = 0
         self.fallback_counts.clear()
 
     def unsupported_reason(self, x):
-        return _training_unsupported_reason(x, self.weight, self.bias, torch.bfloat16)
+        return _training_unsupported_reason(
+            x, self.weight, self.bias, torch.bfloat16, allow_nd=True
+        )
 
     def forward(self, input):
         if self.policy == "stock":
             out = F.linear(input, self.weight, self.bias)
             self.stock_calls += 1
+            self.intentional_stock_calls += 1
             return out
         reason = self.unsupported_reason(input)
         if reason is not None:
@@ -293,6 +326,115 @@ class DispatchLinear(torch.nn.Linear):
             )
         self.adapter_calls += 1
         return out
+
+
+def _collect_module_paths(root):
+    """Duplicate-aware traversal mapping id(mod) -> (mod, [qualified_paths])."""
+    entries = {}
+
+    def visit(mod, path):
+        mid = id(mod)
+        if mid not in entries:
+            entries[mid] = [mod, []]
+        entries[mid][1].append(path)
+        for name, child in mod._modules.items():
+            if child is None:
+                continue
+            child_path = f"{path}.{name}" if path else name
+            visit(child, child_path)
+
+    visit(root, "")
+    return entries
+
+
+def _is_plain_linear(mod):
+    """True only for exact torch.nn.Linear without overridden forward or weight_norm hooks."""
+    if type(mod) is not torch.nn.Linear:
+        return False
+    if "forward" in mod.__dict__:
+        return False
+    if "weight_g" in mod._parameters or "weight_v" in mod._parameters:
+        return False
+    return True
+
+
+def replace_linear(model, *, kernel="reg8x8", policy="auto", backward_impl="direct", skip_names=()):
+    """Promote exact torch.nn.Linear modules in-place to DispatchLinear.
+
+    Preserves Parameter object identity (including tied weights and existing
+    optimizer references), module identity, hooks, training mode, and
+    state_dict keys. Skips subclasses (LoRA, quantized, LazyLinear, existing
+    BF16Linear/DispatchLinear), modules with custom instance forward methods,
+    weight-normed linears, and any module matching skip_names (including all
+    aliases of a shared skipped instance). Idempotent; returns model.
+    """
+    if policy not in ("stock", "strict", "auto"):
+        raise ValueError("policy must be 'stock', 'strict', or 'auto'")
+    if kernel not in BF16_KERNELS:
+        raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
+    if backward_impl not in ("copy", "direct"):
+        raise ValueError("backward_impl must be 'copy' or 'direct'")
+    skip_set = set(skip_names)
+    entries = _collect_module_paths(model)
+    for mod, paths in entries.values():
+        if not _is_plain_linear(mod):
+            continue
+        if any(p in skip_set for p in paths):
+            continue
+        mod.__class__ = DispatchLinear
+        _init_dispatch_attrs(
+            mod, policy=policy, kernel=kernel, adapter=None, backward_impl=backward_impl
+        )
+    return model
+
+
+def dispatch_summary(model):
+    """Aggregate JSON-serializable dispatch and fallback statistics across a model."""
+    entries = _collect_module_paths(model)
+    total_adapter = 0
+    total_stock = 0
+    total_intentional = 0
+    total_fallbacks = Counter()
+    by_module = {}
+    uncalled = []
+    for mod, paths in entries.values():
+        if not isinstance(mod, DispatchLinear):
+            continue
+        primary_name = paths[0] or "<root>"
+        fb = dict(mod.fallback_counts)
+        total_adapter += mod.adapter_calls
+        total_stock += mod.stock_calls
+        total_intentional += mod.intentional_stock_calls
+        total_fallbacks.update(fb)
+        if mod.adapter_calls == 0 and mod.stock_calls == 0:
+            uncalled.append(primary_name)
+        info = {
+            "kernel": mod.kernel,
+            "policy": mod.policy,
+            "adapter_calls": mod.adapter_calls,
+            "stock_calls": mod.stock_calls,
+            "intentional_stock_calls": mod.intentional_stock_calls,
+            "fallback_counts": fb,
+        }
+        if len(paths) > 1:
+            info["aliases"] = paths
+        by_module[primary_name] = info
+    return {
+        "adapter_calls": total_adapter,
+        "stock_calls": total_stock,
+        "intentional_stock_calls": total_intentional,
+        "fallback_calls": sum(total_fallbacks.values()),
+        "fallback_counts": dict(total_fallbacks),
+        "uncalled_modules": uncalled,
+        "by_module": by_module,
+    }
+
+
+def reset_dispatch_stats(model):
+    """Reset call and fallback counters on every DispatchLinear in model."""
+    for mod, _ in _collect_module_paths(model).values():
+        if isinstance(mod, DispatchLinear):
+            mod.reset_stats()
 
 
 def fp16_linear(x, weight, bias=None, *, backward_impl="direct"):
