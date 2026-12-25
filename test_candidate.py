@@ -11,6 +11,7 @@ import torch
 import profile_report
 import rdna2 as control_mod
 from sweep_bf16 import CANDIDATES, EXPECTED_CONFIG, build
+from train_bf16 import EPS, LR, SEED, autoencoder, train_step
 
 SHAPES = [
     (64, 64, 64),
@@ -32,39 +33,69 @@ def verify_exact_vs_control(cand_mod):
         w_base = torch.randn((n, k), generator=rng).bfloat16().cuda()
         b_base = torch.randn((n,), generator=rng).bfloat16().cuda()
         dy = torch.randn((m, n), generator=rng).bfloat16().cuda()
-        for use_bias in (False, True):
-            for need_x, need_w in ((True, True), (True, False), (False, True)):
-                with torch.cuda.stream(stream):
-                    def run_one(mod, impl):
-                        x = x_base.detach().clone().requires_grad_(need_x)
-                        w = w_base.detach().clone().requires_grad_(need_w)
-                        b = b_base.detach().clone().requires_grad_(use_bias) if use_bias else None
-                        y = mod.bf16_linear(x, w, b, backward_impl=impl)
-                        leaves = tuple(t for t in (x, w, b) if t is not None and t.requires_grad)
-                        grads = torch.autograd.grad(y, leaves, dy)
-                        return y, grads
+        stream.wait_stream(torch.cuda.current_stream())
+        grad_combos = [
+            (False, True, True), (False, True, False), (False, False, True),
+            (True, True, True), (True, True, False), (True, False, True),
+            (True, False, False),  # bias-only gradient
+        ]
+        for use_bias, need_x, need_w in grad_combos:
+            with torch.cuda.stream(stream):
+                def run_one(mod, impl):
+                    x = x_base.detach().clone().requires_grad_(need_x)
+                    w = w_base.detach().clone().requires_grad_(need_w)
+                    b = b_base.detach().clone().requires_grad_(use_bias) if use_bias else None
+                    y = mod.bf16_linear(x, w, b, backward_impl=impl)
+                    leaves = tuple(t for t in (x, w, b) if t is not None and t.requires_grad)
+                    grads = torch.autograd.grad(y, leaves, dy)
+                    return y, grads
 
-                    ref_y, ref_g = run_one(control_mod, 'direct')
-                    cand_y, cand_g = run_one(cand_mod, 'direct')
-                    cand_copy_y, cand_copy_g = run_one(cand_mod, 'copy')
-                torch.cuda.synchronize()
-                if not torch.equal(cand_y, ref_y):
-                    raise AssertionError(f'forward mismatch vs control at {(m, n, k)} bias={use_bias}')
-                if not torch.equal(cand_copy_y, cand_y):
-                    raise AssertionError(f'forward copy vs direct mismatch at {(m, n, k)}')
-                for idx, (cg, rg, ccg) in enumerate(zip(cand_g, ref_g, cand_copy_g, strict=True)):
-                    if not torch.equal(cg, rg):
-                        raise AssertionError(
-                            f'grad[{idx}] mismatch vs control at {(m, n, k)} bias={use_bias} '
-                            f'need={(need_x, need_w)}'
-                        )
-                    if not torch.equal(cg, ccg):
-                        raise AssertionError(
-                            f'grad[{idx}] direct vs copy mismatch at {(m, n, k)} bias={use_bias} '
-                            f'need={(need_x, need_w)}'
-                        )
-                checked += 1
+                ref_y, ref_g = run_one(control_mod, 'direct')
+                cand_y, cand_g = run_one(cand_mod, 'direct')
+                cand_copy_y, cand_copy_g = run_one(cand_mod, 'copy')
+            torch.cuda.synchronize()
+            if not torch.equal(cand_y, ref_y):
+                raise AssertionError(f'forward mismatch vs control at {(m, n, k)} bias={use_bias}')
+            if not torch.equal(cand_copy_y, cand_y):
+                raise AssertionError(f'forward copy vs direct mismatch at {(m, n, k)}')
+            for idx, (cg, rg, ccg) in enumerate(zip(cand_g, ref_g, cand_copy_g, strict=True)):
+                if not torch.equal(cg, rg):
+                    raise AssertionError(
+                        f'grad[{idx}] mismatch vs control at {(m, n, k)} bias={use_bias} '
+                        f'need={(need_x, need_w)}'
+                    )
+                if not torch.equal(cg, ccg):
+                    raise AssertionError(
+                        f'grad[{idx}] direct vs copy mismatch at {(m, n, k)} bias={use_bias} '
+                        f'need={(need_x, need_w)}'
+                    )
+            checked += 1
     return checked
+
+
+def verify_exact_training_state_vs_control(cand_mod, steps=10, batch=256):
+    """Verify exact parameter, gradient, and AdamW state equality after BF16 training."""
+    torch.manual_seed(SEED)
+    x = torch.randn(batch, 1024, device='cuda')
+    ctrl = autoencoder(control_mod.BF16Linear)
+    cand = autoencoder(cand_mod.BF16Linear)
+    cand.load_state_dict(ctrl.state_dict())
+    opt_ctrl = torch.optim.AdamW(ctrl.parameters(), lr=LR, eps=EPS)
+    opt_cand = torch.optim.AdamW(cand.parameters(), lr=LR, eps=EPS)
+    for _ in range(steps):
+        train_step(ctrl, opt_ctrl, x)
+        train_step(cand, opt_cand, x)
+    torch.cuda.synchronize()
+    for (name, pc), (_, pk) in zip(ctrl.named_parameters(), cand.named_parameters(), strict=True):
+        if not torch.equal(pc.detach(), pk.detach()):
+            raise AssertionError(f'parameter mismatch after {steps} updates: {name}')
+        if not torch.equal(pc.grad, pk.grad):
+            raise AssertionError(f'gradient mismatch after {steps} updates: {name}')
+        sc, sk = opt_ctrl.state[pc], opt_cand.state[pk]
+        for key in ('step', 'exp_avg', 'exp_avg_sq'):
+            if not torch.equal(sc[key], sk[key]):
+                raise AssertionError(f'AdamW state[{key}] mismatch after {steps} updates: {name}')
+    return steps
 
 
 def run_existing_suites_against(cand_mod):
@@ -112,7 +143,9 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         cand_mod, lib_path = build(directory, flags)
         isa_info = profile_report.isa(lib_path, expected_config=cfg)
+        profile_report.validate_isa_resources(isa_info, cfg)
         exact_cases = verify_exact_vs_control(cand_mod)
+        training_steps = verify_exact_training_state_vs_control(cand_mod)
         suite_tests = run_existing_suites_against(cand_mod)
     r, rr, rc, u, pf = cfg
     train_kernels = {
@@ -124,6 +157,7 @@ def main():
         'candidate_flags': list(flags),
         'expected_config': list(cfg),
         'exact_cases_passed': exact_cases,
+        'exact_training_state_steps': training_steps,
         'unit_tests_passed': suite_tests,
         'code_object_sha256': isa_info['code_object_sha256'],
         'training_kernels': train_kernels,

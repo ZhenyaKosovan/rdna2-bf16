@@ -71,7 +71,7 @@ void launch(const Pack* x, const Pack* w, hip_bfloat16* y,
 }
 
 // For larger batches, transpose packed pairs into LDS and reuse them across
-// a block of Rows x 64 outputs. Each lane accumulates a 4x4 patch in FP32.
+// a block of Rows x 64 outputs. Each lane accumulates a RegRows x RegCols patch in FP32.
 using HalfPair = _Float16 __attribute__((ext_vector_type(2)));
 
 // A normal operand is [output, reduction]. For [reduction, output], a
@@ -189,6 +189,7 @@ void linear_tile(
     const Pack* __restrict__ x, const Pack* __restrict__ w,
     T* __restrict__ y, int n, int stride, const T* bias) {
     constexpr int tile_k = 32;
+    static_assert(Unroll == 4 || Unroll == 8);
     using G = TileGeometry<Rows, RegRows, RegCols>;
     __shared__ unsigned xs[tile_k / 2][Rows + 4];
     __shared__ unsigned ws[tile_k / 2][G::cols + 4];
@@ -264,6 +265,7 @@ void linear_tile(
 #ifndef BF16_LDS_PREFETCH
 #define BF16_LDS_PREFETCH 0
 #endif
+static_assert(BF16_LDS_PREFETCH == 0 || BF16_LDS_PREFETCH == 1);
 
 template<bool TransX, bool TransW, typename T>
 void project(const Pack* a, const Pack* b, T* out, int m, int n, int k,

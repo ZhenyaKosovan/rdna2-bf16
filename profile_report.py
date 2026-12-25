@@ -25,12 +25,42 @@ _SYM_RE = re.compile(
 )
 
 
-def _inner_loop_excerpt(disasm, count=24):
+def _first_lds_read_excerpt(disasm, count=24):
     lines = [line.split('//')[0].strip() for line in disasm.splitlines() if line.strip()]
     for idx, line in enumerate(lines):
         if line.startswith('ds_read'):
             return lines[idx:idx + count]
     return []
+
+
+def validate_isa_resources(isa_info, expected_config):
+    """Enforce zero-spill, wavefront, workgroup, and LDS resource invariants."""
+    rows, rr, rc, u, pf = expected_config
+    expected_wg = (rows // rr) * (64 // rc)
+    expected_lds = 16 * (rows + 4 + 64 + 4) * 4
+    kernels = isa_info['kernels']
+    for role in ('forward', 'dx', 'dw'):
+        key = f'{role}_r{rows}_rr{rr}_rc{rc}_u{u}_pf{int(bool(pf))}'
+        if key not in kernels:
+            raise ValueError(f'missing expected kernel key: {key}')
+        k = kernels[key]
+        if k.get('wavefront_size') != 32:
+            raise ValueError(f'{key}: expected wavefront_size=32, got {k.get("wavefront_size")}')
+        if k.get('max_flat_workgroup_size') != expected_wg:
+            raise ValueError(
+                f'{key}: expected max_flat_workgroup_size={expected_wg}, '
+                f'got {k.get("max_flat_workgroup_size")}'
+            )
+        if k['vgpr_spill_count'] != 0 or k['sgpr_spill_count'] != 0:
+            raise ValueError(
+                f'{key}: nonzero register spills ({k["vgpr_spill_count"]}/{k["sgpr_spill_count"]})'
+            )
+        if k['private_segment_fixed_size'] != 0:
+            raise ValueError(f'{key}: nonzero private_segment_fixed_size={k["private_segment_fixed_size"]}')
+        if k['group_segment_fixed_size'] != expected_lds:
+            raise ValueError(
+                f'{key}: expected LDS={expected_lds} B, got {k["group_segment_fixed_size"]} B'
+            )
 
 
 def parse_isa(notes, text, *, expected_config=None, code_object_sha256=None):
@@ -76,7 +106,7 @@ def parse_isa(notes, text, *, expected_config=None, code_object_sha256=None):
             'static_instructions': {k: v for k, v in ops.items() if k.startswith(
                 ('v_fma', 'v_perm', 'v_lshl', 'v_lshr', 'v_and', 'v_bfe',
                  'ds_read', 'ds_write', 'global_load', 's_barrier', 's_waitcnt', 'scratch_'))},
-            'inner_loop_excerpt': _inner_loop_excerpt(disasm),
+            'first_lds_read_excerpt': _first_lds_read_excerpt(disasm),
         }
         key = f'{role}_r{rows}_rr{reg_rows}_rc{reg_cols}_u{unroll}_pf{int(pf_bool)}'
         if key in kernels:

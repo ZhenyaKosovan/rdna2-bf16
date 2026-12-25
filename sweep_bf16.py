@@ -4,6 +4,7 @@ Candidate builds never overwrite linear.so.
 """
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import importlib.util
 import json
@@ -18,7 +19,7 @@ import tempfile
 import torch
 
 from profile_bf16 import sample_hwmon
-from profile_report import isa
+from profile_report import isa, validate_isa_resources
 from train_bf16 import (BF16Linear, EPS, LR, MAX_LOSS_GAP, ROUNDS, SEED, STEPS, WARMUP,
                         autoencoder, evaluate, measure, preflight, train_step, validate_update)
 
@@ -59,14 +60,14 @@ CLOCK_MATCHED_RULE = {
 }
 
 
-def build(directory, candidate_flags):
+def build(directory, candidate_flags, *, module_name='rdna2_candidate'):
     # The binding resolves linear.so relative to __file__. Load a private copy
     # of the unmodified binding so both shared objects can run interleaved.
     source = shutil.copy(ROOT / 'rdna2.py', directory)
     lib_path = Path(directory) / 'linear.so'
     cmd = ['hipcc', *FLAGS, *candidate_flags, str(ROOT / 'linear.hip'), '-o', str(lib_path)]
     subprocess.run(cmd, check=True)
-    spec = importlib.util.spec_from_file_location('rdna2_candidate', source)
+    spec = importlib.util.spec_from_file_location(module_name, source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module, lib_path
@@ -406,14 +407,14 @@ def _provenance():
     }
 
 
-def compare(layer, batch, sample_interval_s, *, telemetry_enabled=True, reverse_start=False,
-            steps_per_round=STEPS):
+def compare(candidate_layer, batch, sample_interval_s, *, baseline_layer=BF16Linear,
+            telemetry_enabled=True, reverse_start=False, steps_per_round=STEPS):
     torch.manual_seed(SEED)
     x = torch.randn(batch, 1024, device='cuda')
     reference = autoencoder()
     with torch.no_grad():
         initial = torch.nn.functional.mse_loss(reference(x), x).item()
-    models = {'control': autoencoder(BF16Linear), 'candidate': autoencoder(layer)}
+    models = {'control': autoencoder(baseline_layer), 'candidate': autoencoder(candidate_layer)}
     errors = {}
     for key, model in models.items():
         model.load_state_dict(reference.state_dict())
@@ -490,6 +491,8 @@ def compare(layer, batch, sample_interval_s, *, telemetry_enabled=True, reverse_
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('variant', choices=CANDIDATES)
+    parser.add_argument('--baseline', choices=CANDIDATES, default='control',
+                        help='baseline variant to compare against (default: control)')
     parser.add_argument('--batch', type=int, nargs='+', choices=(128, 512, 1024),
                         default=[128, 512, 1024])
     parser.add_argument('--sample-interval-ms', type=float, default=5.0,
@@ -510,6 +513,7 @@ def main():
     if not torch.version.hip or '6700S' not in props.name:
         parser.error('expected RX 6700S on ROCm')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
+    baseline_flags = CANDIDATES[args.baseline]
     candidate_flags = CANDIDATES[args.variant]
     protocol = (
         'primary_45_updates'
@@ -523,6 +527,9 @@ def main():
         'protocol': protocol,
         'profile': profile_path.read_text().strip() if profile_path.exists() else None,
         'provenance': _provenance(),
+        'baseline': args.baseline,
+        'baseline_expected_config': list(EXPECTED_CONFIG[args.baseline]),
+        'baseline_flags': list(baseline_flags),
         'variant': args.variant,
         'expected_config': list(EXPECTED_CONFIG[args.variant]),
         'flags': FLAGS,
@@ -538,26 +545,37 @@ def main():
         'sample_interval_ms': None if args.no_telemetry else args.sample_interval_ms,
         'runs': [],
     }
-    with tempfile.TemporaryDirectory() as directory:
-        candidate, candidate_lib = build(directory, candidate_flags)
-        ctrl_isa = isa(ROOT / 'linear.so', expected_config=EXPECTED_CONFIG['control'])
+    with ExitStack() as stack:
+        cand_dir = stack.enter_context(tempfile.TemporaryDirectory())
+        candidate, candidate_lib = build(cand_dir, candidate_flags, module_name='rdna2_candidate')
+        if args.baseline == 'control':
+            baseline_layer = BF16Linear
+            baseline_lib = ROOT / 'linear.so'
+        else:
+            base_dir = stack.enter_context(tempfile.TemporaryDirectory())
+            baseline_mod, baseline_lib = build(base_dir, baseline_flags, module_name='rdna2_baseline')
+            baseline_layer = baseline_mod.BF16Linear
+        ctrl_isa = isa(baseline_lib, expected_config=EXPECTED_CONFIG[args.baseline])
         cand_isa = isa(candidate_lib, expected_config=EXPECTED_CONFIG[args.variant])
+        validate_isa_resources(ctrl_isa, EXPECTED_CONFIG[args.baseline])
+        validate_isa_resources(cand_isa, EXPECTED_CONFIG[args.variant])
         isa_info = {'control': ctrl_isa, 'candidate': cand_isa}
-        if args.variant == 'control':
-            r, rr, rc, u, pf = EXPECTED_CONFIG['control']
+        if args.variant == args.baseline:
+            r, rr, rc, u, pf = EXPECTED_CONFIG[args.baseline]
             train_keys = [f'{role}_r{r}_rr{rr}_rc{rc}_u{u}_pf{int(pf)}' for role in ('forward', 'dx', 'dw')]
             isa_info['training_disasm_identical'] = all(
                 ctrl_isa['kernels'][k]['disasm_sha256'] == cand_isa['kernels'][k]['disasm_sha256']
                 for k in train_keys
             )
             if not isa_info['training_disasm_identical']:
-                raise RuntimeError('A/A control and candidate training disassembly differ (stale linear.so?)')
+                raise RuntimeError('A/A baseline and candidate training disassembly differ (stale linear.so?)')
         result['isa'] = isa_info
         for batch in args.batch:
             result['runs'].append(compare(
                 candidate.BF16Linear,
                 batch,
                 args.sample_interval_ms / 1000.0,
+                baseline_layer=baseline_layer,
                 telemetry_enabled=not args.no_telemetry,
                 reverse_start=args.reverse_start,
                 steps_per_round=args.steps_per_round,

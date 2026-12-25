@@ -293,6 +293,16 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(fwd['max_flat_workgroup_size'], 64)
         self.assertEqual(fwd['static_instructions']['s_waitcnt'], 1)
         self.assertEqual(parsed['kernels']['forward_r64_rr4_rc4_u4_pf0']['vgpr_count'], 47)
+        profile_report.validate_isa_resources(parsed, (64, 8, 8, 4, False))
+        # Resource validator rejects register spills or wrong workgroup size
+        bad_spill = json.loads(json.dumps(parsed))
+        bad_spill['kernels']['dx_r64_rr8_rc8_u4_pf0']['vgpr_spill_count'] = 1
+        with self.assertRaises(ValueError):
+            profile_report.validate_isa_resources(bad_spill, (64, 8, 8, 4, False))
+        bad_wg = json.loads(json.dumps(parsed))
+        bad_wg['kernels']['dw_r64_rr8_rc8_u4_pf0']['max_flat_workgroup_size'] = 128
+        with self.assertRaises(ValueError):
+            profile_report.validate_isa_resources(bad_wg, (64, 8, 8, 4, False))
         # Wrong register columns rejected
         with self.assertRaises(ValueError):
             profile_report.parse_isa(notes, text, expected_config=(64, 8, 4, 4, False))
@@ -362,30 +372,40 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(dropped, exp_dropped)
 
     def test_replay_diag16_artifact(self):
-        path = ROOT / 'results/bf16/phase3/reg8-battery-diag16-1024-1.json'
-        if not path.exists():
-            self.skipTest('reg8-battery-diag16-1024-1.json not present')
-        data = json.loads(path.read_text())
-        self.assertEqual(data['protocol'], 'diagnostic_16_steps_per_round')
-        self.assertEqual(data['steps_per_round'], 16)
-        run = data['runs'][0]
-        windows = [
-            (rt['round'], rt['backend'], rt['start_ns'], rt['end_ns'])
-            for rt in run['round_telemetry']
+        cases = [
+            ('results/bf16/phase3/reg8-battery-diag16-1024-1.json', False, 7, 7),
+            ('results/bf16/phase3/reg8x8-battery-diag16-1024-1.json', False, 4, 4),
+            ('results/bf16/phase3/reg8x8-battery-diag16-1024-2.json', True, 5, 5),
+            ('results/bf16/phase3/reg8x8-battery-diag16-1024-3.json', False, 6, 6),
+            ('results/bf16/phase3/lds_prefetch-battery-diag16-1024-1.json', False, 7, 0),
+            ('results/bf16/phase3/lds_prefetch-battery-diag16-1024-2.json', True, 7, 0),
         ]
-        raw = [
-            (s['start_ns'], s['end_ns'], {
-                k: s[k] for k in ('sclk_mhz', 'mclk_mhz', 'junction_c', 'power_w')
-            })
-            for s in run['raw_samples']
-        ]
-        sweep_bf16.validate_recorder(windows, run['round_ms'], steps=16, reverse_start=False)
-        _, by_round, _ = sweep_bf16.summarize_telemetry(windows, raw, steps=16)
-        cm = sweep_bf16.clock_matched_summary(run['round_ms'], by_round)
-        self.assertEqual(cm['status'], 'ok')
-        self.assertEqual(cm['count'], 7)
-        self.assertEqual(cm['wins'], 7)
-        self.assertAlmostEqual(cm['step_reduction_pct'], run['clock_matched']['step_reduction_pct'], places=6)
+        for rel, rev, exp_count, exp_wins in cases:
+            path = ROOT / rel
+            if not path.exists():
+                self.skipTest(f'{rel} not present')
+            with self.subTest(artifact=rel):
+                data = json.loads(path.read_text())
+                self.assertEqual(data['protocol'], 'diagnostic_16_steps_per_round')
+                self.assertEqual(data['steps_per_round'], 16)
+                run = data['runs'][0]
+                windows = [
+                    (rt['round'], rt['backend'], rt['start_ns'], rt['end_ns'])
+                    for rt in run['round_telemetry']
+                ]
+                raw = [
+                    (s['start_ns'], s['end_ns'], {
+                        k: s[k] for k in ('sclk_mhz', 'mclk_mhz', 'junction_c', 'power_w')
+                    })
+                    for s in run['raw_samples']
+                ]
+                sweep_bf16.validate_recorder(windows, run['round_ms'], steps=16, reverse_start=rev)
+                _, by_round, _ = sweep_bf16.summarize_telemetry(windows, raw, steps=16)
+                cm = sweep_bf16.clock_matched_summary(run['round_ms'], by_round)
+                self.assertEqual(cm['status'], 'ok')
+                self.assertEqual(cm['count'], exp_count)
+                self.assertEqual(cm['wins'], exp_wins)
+                self.assertAlmostEqual(cm['step_reduction_pct'], run['clock_matched']['step_reduction_pct'], places=6)
 
 
 if __name__ == '__main__':
