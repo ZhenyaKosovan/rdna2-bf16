@@ -7,7 +7,8 @@
 **`reg8x8`** (`64×64` output tile, `8×8` register tile, 64 threads, VGPR 138/137/134, 0 spills, `linear_reg8x8.so`) is promoted to the default BF16 training kernel (`DEFAULT_BF16_KERNEL = "reg8x8"`), while the 4×4 **`control`** kernel (`linear.so`) remains built and selectable via `kernel="control"` for one-line rollback and controlled sweeps.
 
 - **6-layer Llama-style Transformer LM** (22.68M params, 43 linear layers, tied `tok_emb`/`lm_head`, `[8, 128, 512]`, AC `performance` profile, 80 W cap, 3 runs): **3.78×–3.82×** eager speedup vs stock PyTorch BF16 (**19,751–20,259 tok/s** vs 5,216–5,306 tok/s), **−7.48% to −8.29%** vs 4×4 control (24/24 paired wins, 0 fallbacks, exact `control`/`reg8x8` final state); **`torch.compile(backend="inductor", fullgraph=True)`** reaches **4.15×** vs compiled stock (**22,376** vs 5,387 tok/s, 8/8 wins); irregular `T=125` (`M=1000`) with `tail_mode="pad"` reaches **3.44×–3.45×** vs stock (0 fallbacks).
-- **AC 3-process autoencoder confirmation** (1024→2048→1024 SiLU, 45 updates, AC `performance` profile): **5.87×** pooled full-step speedup vs stock (35.62 → 6.07 ms) and **11.90×** backward speedup (31.22 → 2.62 ms); **−7.90%, −6.43%, −3.08%** vs 4×4 control across perms 0/3/4 (**−6.61%** pooled step, 18/24 wins; **−12.51%** pooled backward, 22/24 wins), exact `control`/`reg8x8` initial and final state.
+- **AC `quiet` 3-process autoencoder confirmation** (`confirm-reg8x8-ac-quiet-{1,2,3}.json`, perms `0`/`3`/`4`, `dirty=False`, 45 updates): **6.94×** pooled full-step speedup vs stock (137.37 → 19.80 ms) and **11.19×** backward speedup (74.82 → 6.69 ms); **−8.91%, −14.57%, −13.75%** vs 4×4 control (**3/3 ≥ 5%**, pooled **−14.40%**, 23/24 wins), exact `control`/`reg8x8` final state.
+- **AC `performance` 3-process autoencoder confirmation** (`confirm-reg8x8-ac-{1,2,3}.json`, 45 updates): **5.87×** pooled full-step speedup vs stock (35.62 → 6.07 ms) and **11.90×** backward speedup (31.22 → 2.62 ms); **−7.90%, −6.43%, −3.08%** vs 4×4 control across perms 0/3/4 (**−6.61%** pooled step, 18/24 wins; **−12.51%** pooled backward, 22/24 wins), exact `control`/`reg8x8` initial and final state.
 
 All measurement regimes (`AC quiet`, `battery quiet`, `AC performance`) are kept strictly separate below and never pooled.
 
@@ -50,15 +51,16 @@ Five bounded kernel variants were screened against the 64×64, 4×4, unroll-4 co
   - Held-out (`768×768×2304`): **5.11×, 5.12×, 5.06×** vs stock; **+9.85%, +10.09%, +10.28%** vs 4×4 control (24/24 paired wins, 18/18 clock-matched wins).
 - **Small-`M` & irregular-`M` diagnostic** (`small-m-diagnostic.json`, `bench_small_m.py`): Small `M` (`64, 128, 192, 256`) yields **3.13×–5.18×** vs stock with no small-`M` cliff; irregular `M` (`65..1023`) with opt-in `tail_mode="pad"` beats Python bulk+tail `split` by +25.9–74.5% (**2.86×–6.60×** vs stock) with ≤0.0034% `dW` relative L2 vs stock.
 
-### AC `performance` Primary Confirmation & 6-Layer Transformer (`results/bf16/phase4/`)
+### AC `quiet` & `performance` Confirmations and 6-Layer Transformer (`results/bf16/phase4/`)
 
-> **Profile deviation:** These runs executed on the laptop's existing `performance` profile (`80 W` GPU power cap, `ac_online_start == ac_online_end == True`, `git_dirty == False`) without modifying system power settings; the original Milestone 2 and battery benchmarks ran on `quiet`.
-
-1. **3-process AC autoencoder confirmation** (`confirm-reg8x8-ac-{1,2,3}.json`, perms `0`, `3`, `4`, 45 updates):
+1. **3-process AC `quiet` autoencoder confirmation** (`confirm-reg8x8-ac-quiet-{1,2,3}.json`, perms `0`, `3`, `4`, `ac_online=True`, `profile=quiet`, `git_dirty=False`, 45 updates):
+   - Per-process full step vs 4×4 control: **−8.91%** (21.644 → 19.716 ms, 6.67× stock), **−14.57%** (23.151 → 19.778 ms, 7.00× stock), **−13.75%** (23.149 → 19.966 ms, 7.03× stock) — **3 of 3 processes ≥ 5%**.
+   - Pooled across 24 rounds: full step **137.368 → 23.130 → 19.800 ms** (**6.94×** stock, **−14.40%** vs 4×4, 23/24 wins); backward **74.822 → 7.612 → 6.686 ms** (**11.19×** stock, **−12.16%** vs 4×4, 15/24 wins); exact `control`/`reg8x8` initial and final state.
+2. **3-process AC `performance` autoencoder confirmation** (`confirm-reg8x8-ac-{1,2,3}.json`, perms `0`, `3`, `4`, `ac_online=True`, `profile=performance`, 80 W cap, `git_dirty=False`, 45 updates):
    - Per-process full step vs 4×4 control: **−7.90%** (6.503 → 5.989 ms, 5.90× stock), **−6.43%** (6.488 → 6.070 ms, 5.86× stock), **−3.08%** (6.498 → 6.298 ms, 5.72× stock) — **2 of 3 processes ≥ 5%**, satisfying the promotion gate.
    - Pooled across 24 rounds: full step **35.621 → 6.500 → 6.070 ms** (**5.87×** stock, **−6.61%** vs 4×4, 18/24 wins); backward **31.216 → 2.999 → 2.624 ms** (**11.90×** stock, **−12.51%** vs 4×4, 22/24 wins); exact `control`/`reg8x8` initial and final state (`max_rel_l2 = 0.0823%`, `mse_gap = 0.00095%`).
-2. **AC diag16 corroboration** (`reg8x8-ac-diag16-1024-1.json`, 16 steps/round): **−9.99%** all-round (6.625 → 5.963 ms, 8/8 wins) and **−9.24%** clock-matched (`clock_matched_v2`, 7/7 wins).
-3. **3-process 6-layer Llama-style Transformer LM** (`transformer-ac-{1,2,3}.json`, perms `0`, `3`, `4`, 22.68M params, 43 linear layers converted via `replace_linear()`, 3D `[8, 128, 512]` activations, tied `tok_emb`/`lm_head`):
+3. **AC `performance` diag16 corroboration** (`reg8x8-ac-diag16-1024-1.json`, 16 steps/round): **−9.99%** all-round (6.625 → 5.963 ms, 8/8 wins) and **−9.24%** clock-matched (`clock_matched_v2`, 7/7 wins).
+4. **3-process 6-layer Llama-style Transformer LM** (`transformer-ac-{1,2,3}.json`, perms `0`, `3`, `4`, `profile=performance`, 22.68M params, 43 linear layers converted via `replace_linear()`, 3D `[8, 128, 512]` activations, tied `tok_emb`/`lm_head`):
    - **Eager (`T=128`):** **3.82×, 3.78×, 3.79×** vs stock (**20,259 / 19,807 / 19,751 tok/s** vs 5,306 / 5,242 / 5,216 tok/s), **−7.84%, −7.48%, −8.29%** vs 4×4 control (24/24 paired wins), 0 fallbacks across 1,935 calls, exact `control`/`reg8x8` final state, 0.094% eval-loss gap vs stock, **580.1 MiB** vs **588.6 MiB** stock model-attributable peak VRAM.
    - **`torch.compile(backend="inductor", fullgraph=True)`** (`transformer-ac-1.json`): **4.15×** vs compiled stock (**22,376** vs 5,387 tok/s, 8/8 wins, 0.307% eval-loss gap).
    - **Irregular sequence length (`T=125`, `M=1000`, `tail_mode="pad"`):** **3.44×, 3.44×, 3.45×** vs stock (54.6–55.4 ms vs 187.6–191.2 ms, 344 padded calls, 8,256 padded rows, 0 fallbacks, 0.095% eval-loss gap).

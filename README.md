@@ -1,6 +1,6 @@
-# rdna2-bf16: Opt-In BF16 Training Kernels for Radeon RX 6700S (RDNA 2)
+# rdna2-bf16: Opt-In BF16 Training Kernels for AMD RDNA 2 GPUs
 
-Opt-in HIP BF16 linear kernels for PyTorch training on the AMD Radeon RX 6700S (physical `gfx1032`, 8 GB VRAM, local ROCm compatibility target `gfx1030`).
+Opt-in HIP BF16 linear kernels for PyTorch training on AMD RDNA 2 GPUs (`gfx1030`–`gfx1036`), developed and benchmarked on the Radeon RX 6700S (physical `gfx1032`, 8 GB VRAM, local ROCm compatibility target `gfx1030`). MIT licensed.
 
 RDNA 2 has no native BF16 dot-product instruction. These kernels store operands in BF16, widen in registers, accumulate in FP32, and round outputs once, while keeping master parameters, gradients, loss, and AdamW moments in FP32. Direct backward reads contiguous forward matrices and interleaves reduction rows on-chip with no materialized transpose copies.
 
@@ -26,19 +26,33 @@ Synthetic next-token language modeling (`B=8`, `T=128`, `d_model=512`, `d_ff=140
 
 | Regime & Profile | Workload | Stock PyTorch BF16 | 4×4 `control` | 8×8 `reg8x8` (default) | Result |
 |---|---|---:|---:|---:|---|
+| **AC, `quiet`** (3 runs, 45 updates, `dirty=False`) | 1024→2048→1024 SiLU autoencoder | 137.37 ms step / 74.82 ms bwd | 23.13 ms step / 7.61 ms bwd | **19.80 ms step / 6.69 ms bwd** | **6.94×** step (**11.19×** bwd) vs stock; **−14.40%** pooled step (−8.91%, −14.57%, −13.75%, **3/3 ≥ 5%**, 23/24 wins) & **−12.16%** bwd vs 4×4 |
 | **AC, `performance`** (3 runs, 45 updates) | 1024→2048→1024 SiLU autoencoder | 35.62 ms step / 31.22 ms bwd | 6.50 ms step / 3.00 ms bwd | **6.07 ms step / 2.62 ms bwd** | **5.87×** step (**11.90×** bwd) vs stock; **−6.61%** pooled step (−7.90%, −6.43%, −3.08%, 18/24 wins) & **−12.51%** bwd (22/24 wins) vs 4×4 |
 | **AC, `performance`** (diag16, 1 run) | 1024→2048→1024 SiLU autoencoder | — | 6.62 ms | **5.96 ms** | **−9.99%** all-round, **−9.24%** clock-matched (7/7 wins) vs 4×4 |
 | **AC, `quiet`** (historical M2, 3 runs) | 1024→2048→1024 SiLU autoencoder | 140.78 ms | 22.03 ms | — | **6.39×** step (24/24 wins) vs stock |
 | **Battery, `quiet`** (3 runs, diag16) | Residual SwiGLU (`1024×1024×2048` & held-out `768×768×2304`) | — | — | **6.24–6.56×** (primary) / **5.06–5.12×** (held-out) vs stock | **−11.46% to −12.01%** / **−9.85% to −10.28%** vs 4×4 (40/40 clock-matched wins); 18–21.6 MiB lower peak VRAM than stock |
 
-> **Profile note:** The AC primary confirmation and Transformer runs were executed on the laptop's existing `performance` profile (`80 W` GPU power cap, `ac_online=True`) without altering desktop power settings; earlier Milestone 2 and battery benchmarks ran on `quiet`. Synthetic benchmarks and this 22.7M-parameter Transformer do not automatically predict throughput on unmeasured models or real datasets without workload-specific benchmarking.
+> **Profile note:** Each power/profile regime (`AC quiet`, `AC performance`, and `battery quiet`) is reported separately and never pooled. Both `AC quiet` (3/3 runs ≥ 5%) and `AC performance` (2/3 runs ≥ 5%) independently pass the promotion gate.
 
-## Requirements & Build
+## Installation, Requirements & Build
 
-Requires ROCm (`hipcc`, `/opt/rocm`), PyTorch with HIP, and `uv`. `./autoresearch.sh` sets process-local `HIP_VISIBLE_DEVICES=0 HSA_OVERRIDE_GFX_VERSION=10.3.0` and builds both `linear.so` (4×4 `control`) and `linear_reg8x8.so` (8×8 `reg8x8`, default) automatically from `linear.hip`.
+Requires ROCm (`hipcc`, `/opt/rocm`), PyTorch with HIP, and Python ≥ 3.10. Supports all RDNA 2 targets (`gfx1030`, `gfx1031`, `gfx1032`, `gfx1034`, `gfx1035`, `gfx1036`):
 
 ```bash
-./autoresearch.sh test                   # Build both libraries and run all 41 unit & compile tests
+# Install into any Python environment (ships linear.hip and auto-compiles on first use):
+pip install --no-build-isolation --no-deps -e .   # or: pip install .
+
+# Optional: pre-compile kernels explicitly for your target RDNA 2 arch
+rdna2-build                     # auto-detects active ROCm GPU (or RDNA2_OFFLOAD_ARCH)
+rdna2-build --arch gfx1031      # cross-build for RX 6700 XT (writes linear_*_gfx1031.so)
+```
+
+On first GPU call, `rdna2` detects the active device's `gcnArchName` and automatically compiles the matching kernel library atomically into the package directory (when writable) or `~/.cache/rdna2-bf16` (override with `RDNA2_CACHE_DIR`, `RDNA2_OFFLOAD_ARCH`, or disable with `RDNA2_AUTO_BUILD=0`).
+
+For local RX 6700S development & benchmarks, `./autoresearch.sh` sets process-local `HIP_VISIBLE_DEVICES=0 HSA_OVERRIDE_GFX_VERSION=10.3.0` (unless `RDNA2_OFFLOAD_ARCH` is set) and builds both `linear.so` (4×4 `control`) and `linear_reg8x8.so` (8×8 `reg8x8`, default):
+
+```bash
+./autoresearch.sh test                   # Build both libraries and run all 43 unit & compile tests
 ./autoresearch.sh test-candidate reg8x8  # Isolated build, ISA resource check & exact numerical suite
 ```
 
@@ -76,15 +90,18 @@ Neither requires recompilation, checkpoint conversion, or optimizer changes.
 
 ## Supported Shapes, Padding & Fallback Contract
 
-- **Supported training shapes:** Strided tensors `X[..., K]` (`ndim >= 2`) on the current RX 6700S ROCm device with positive flattened `M = prod(X.shape[:-1])`, `N`, `K` divisible by 64, 16-byte aligned buffers, BF16 inputs (or FP32 under `torch.autocast("cuda", dtype=torch.bfloat16)`), and first-order gradients (higher-order gradients are unsupported).
-- **Small `M` & irregular `M` (`tail_mode="pad"`):** Small `M` (`64..256`) sustains **3.13×–5.18×** vs stock with no small-`M` cliff (`results/bf16/phase4/small-m-diagnostic.json`). Opt-in `tail_mode="pad"` zero-pads flattened `M` to the next multiple of 64 (default `tail_mode="fallback"` routes `M % 64 != 0` to stock PyTorch). Across `M = 65..1023`, `pad` beats Python bulk+tail splitting by +25.9–74.5% (**2.86×–6.60×** vs stock) with ≤0.0034% `dW` relative L2 difference vs stock BF16.
+- **Supported training shapes:** Strided tensors `X[..., K]` (`ndim >= 2`) on the current RDNA 2 ROCm device (`gfx1030`–`gfx1036`) with positive flattened `M = prod(X.shape[:-1])`, `N`, `K` divisible by 64, 16-byte aligned buffers, BF16 inputs (or FP32 under `torch.autocast("cuda", dtype=torch.bfloat16)`), and first-order gradients (higher-order gradients are unsupported).
+- **Tail padding modes (`tail_mode`):**
+  - `"fallback"` (default): routes any unaligned dimension (`% 64 != 0`) to stock PyTorch.
+  - `"pad"`: zero-pads irregular `M` only (zero weight copies). Small `M` (`64..256`) sustains **3.13×–5.18×** vs stock (`results/bf16/phase4/small-m-diagnostic.json`); irregular `M = 65..1023` yields **2.86×–6.60×** vs stock (≤0.0034% `dW` relative L2).
+  - `"pad_all"`: zero-pads any unaligned `M`, `N`, and/or `K` in BF16 to multiples of 64 (autograd restores exact FP32 master gradients). Measured on RX 6700S (`AC quiet`, fwd+bwd): GPT-2 `lm_head` (`N=50257`, `K=768`, `M=1024`) **1.81×** vs stock (266.6 → 147.0 ms), BERT `lm_head` (`N=30522`) **1.56×**, Whisper `lm_head` (`N=51865`) **1.42×**, odd `1024×1000×1000` **3.92×**, all-odd `1000×1000×1000` **3.79×** (all L2 ≤ 0.009%). Tiny layers (`N=16`, `128×128×100`, `16×16×16`) are slower than stock (0.48×–0.78×) due to tile padding inflation — pass them in `skip_names` if using `pad_all` model-wide.
 - **Fallback (`DispatchLinear`, `policy="auto"`):** pre-checks every requirement before dispatch and routes unsupported inputs (e.g., `N % 64 != 0`, 1D tensors, misaligned buffers, or FP16 autocast) to `torch.nn.functional.linear`, counting every fallback by reason in `dispatch_summary(model)`. Actual HIP runtime errors are **never** swallowed or silently retried.
 - **`torch.compile`:** `bf16_linear`, `BF16Linear`, and `DispatchLinear` route through `torch.library.custom_op` definitions (`rdna2_ops.py`) and support `torch.compile(..., fullgraph=True)` on both `aot_eager` and `inductor` backends. Eager-mode counters are skipped during compilation to avoid counter-driven recompilation; run an eager pass with `dispatch_summary(model)` to verify coverage before compiling. Under `torch.compile`, misaligned contiguous BF16 or unsupported buffers are checked authoritatively inside the custom op (raising `ValueError`) rather than falling back as in eager mode.
 
 ## CLI Workflows
 
 ```bash
-./autoresearch.sh test                                 # Build + run all 41 unit & torch.compile tests
+./autoresearch.sh test                                 # Build + run all 43 unit & torch.compile tests
 ./autoresearch.sh train                                # Autoencoder benchmark (stock vs reg8x8 default)
 ./autoresearch.sh train --kernel control               # Autoencoder benchmark (stock vs 4x4 control)
 ./autoresearch.sh confirm reg8x8 --start-perm 0        # 3-backend 45-update confirmation (stock/control/reg8x8)

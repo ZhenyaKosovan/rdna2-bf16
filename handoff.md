@@ -22,13 +22,14 @@ All evidence lives in `results/bf16/` and `autoresearch.jsonl`. AC-quiet, batter
 | Milestone 4 primary SwiGLU | Battery, `quiet`, 16-step, 3 runs | 1024×1024×2048 (`stock` / `4×4` vs `reg8x8`) | **6.45×, 6.56×, 6.24×** vs stock; **+12.01%, +11.70%, +11.46%** vs 4×4 (22/22 matched wins) |
 | Milestone 4 held-out SwiGLU | Battery, `quiet`, 16-step, 3 runs | 768×768×2304 (`stock` / `4×4` vs `reg8x8`) | **5.11×, 5.12×, 5.06×** vs stock; **+9.85%, +10.09%, +10.28%** vs 4×4 (18/18 matched wins) |
 | Small-`M` & irregular-`M` diag | Battery, `quiet`, `bench_small_m.py` | `M ∈ [64..1023]`, `pad` vs `split` vs stock | Small-`M` 64–256: **3.13×–5.18×** vs stock; irregular 65–1023: `pad` **2.86×–6.60×** vs stock (+25.9–74.5% over `split`, ≤0.0034% `dW` L2) |
-| **AC primary confirmation (3 runs)** | **AC, `performance` (80 W), 45 updates** | Stock vs 4×4 vs `reg8x8` (perms 0, 3, 4) | **+7.90%, +6.43%, +3.08%** vs 4×4 (2/3 ≥ 5% gate passed; pooled **+6.61%** step 18/24 wins & **5.87×** stock; bwd **+12.51%** 22/24 wins & **11.90×** stock); exact final state |
+| **AC primary confirmation (`quiet`, 3 runs)** | **AC, `quiet`, 45 updates, `dirty=False`** | Stock vs 4×4 vs `reg8x8` (perms 0, 3, 4) | **+8.91%, +14.57%, +13.75%** vs 4×4 (**3/3 ≥ 5%** gate passed; pooled **+14.40%** step 23/24 wins & **6.94×** stock; bwd **+12.16%** & **11.19×** stock); exact final state |
+| **AC primary confirmation (`perf`, 3 runs)** | **AC, `performance` (80 W), 45 updates** | Stock vs 4×4 vs `reg8x8` (perms 0, 3, 4) | **+7.90%, +6.43%, +3.08%** vs 4×4 (2/3 ≥ 5% gate passed; pooled **+6.61%** step 18/24 wins & **5.87×** stock; bwd **+12.51%** 22/24 wins & **11.90×** stock); exact final state |
 | **AC diag16 corroboration** | **AC, `performance` (80 W), 16-step** | 4×4 vs `reg8x8` (batch 1024) | **+9.99%** all-round, **+9.24%** clock-matched (7/7 wins) |
 | **6-layer Llama Transformer (eager)** | **AC, `performance` (80 W), 3 runs** | 22.68M params, 43 linears, `[8, 128, 512]` | **3.82×, 3.78×, 3.79×** vs stock (**19.8–20.3k tok/s**); **+7.84%, +7.48%, +8.29%** vs 4×4 (24/24 wins); 0 fallbacks; exact control/reg8x8 final state |
 | **6-layer Llama Transformer (`inductor`)** | **AC, `performance` (80 W), `fullgraph=True`** | Compiled stock vs compiled `reg8x8` | **4.15×** vs compiled stock (**22,376** vs 5,387 tok/s, 8/8 wins, 0.307% loss gap) |
 | **6-layer Llama Transformer (`T=125` pad)** | **AC, `performance` (80 W), 3 runs** | `M=1000`, `tail_mode="pad"` vs stock | **3.44×, 3.44×, 3.45×** vs stock (344 padded calls, 0 fallbacks, 0.095% loss gap) |
 
-> **Profile deviation note:** The AC confirmation and Transformer runs executed on the laptop's existing `performance` profile (`80 W` GPU power cap, `AC=1`) without changing system power settings, whereas the original pre-AC handoff anticipated `quiet`. Both regimes are recorded explicitly in the JSON metadata and never pooled.
+> **Profile separation note:** Both `AC quiet` (`confirm-reg8x8-ac-quiet-{1,2,3}.json`, `dirty=False`) and `AC performance` (`confirm-reg8x8-ac-{1,2,3}.json`, `dirty=False`) independently passed the promotion gate and are never pooled across regimes.
 
 Memory (hardened v2 accounting):
 - Primary SwiGLU (`1024×1024×2048`): 96.0 MiB persistent; model-attributable step peak **128.0 MiB** (`reg8x8` & 4×4) vs **146.0 MiB** stock (−18.0 MiB).
@@ -39,8 +40,9 @@ Memory (hardened v2 accounting):
 
 - [linear.hip](linear.hip): Parameterized `TileGeometry<Rows, RegRows, RegCols>` BF16 forward + direct backward (`dX`, `dW`, `db`) + materialized-copy control. Built into both `linear.so` (4×4) and `linear_reg8x8.so` (8×8).
 - [rdna2_ops.py](rdna2_ops.py): Canonical `torch.library.custom_op` definitions (`rdna2_bf16::forward`, `rdna2_bf16::backward`), `register_fake`, `register_autograd`, authoritative runtime alignment/device validation, and isolated per-library binding registry for `torch.compile(fullgraph=True)`.
-- [rdna2.py](rdna2.py): Public API (`DEFAULT_BF16_KERNEL = "reg8x8"`, `bf16_linear`, `BF16Linear`, `DispatchLinear`, `replace_linear`, `dispatch_summary`, `reset_dispatch_stats`, opt-in `tail_mode="pad"`).
-- [test_bf16.py](test_bf16.py), [test_compile.py](test_compile.py), [test_measurement.py](test_measurement.py), [test_candidate.py](test_candidate.py): 41 unit/compile/contract tests + isolated candidate build/ISA/exact-equality verification.
+- [rdna2_build.py](rdna2_build.py) + [pyproject.toml](pyproject.toml) + [setup.py](setup.py) + [LICENSE](LICENSE): Configurable RDNA 2 arch detection (`gfx1030`–`gfx1036`), atomic on-demand `hipcc` compilation (`rdna2-build`, `RDNA2_OFFLOAD_ARCH`, `RDNA2_CACHE_DIR`), and installable Python packaging shipping `linear.hip`.
+- [rdna2.py](rdna2.py): Public API (`DEFAULT_BF16_KERNEL = "reg8x8"`, `bf16_linear`, `BF16Linear`, `DispatchLinear`, `replace_linear`, `dispatch_summary`, `reset_dispatch_stats`, opt-in `tail_mode="pad"` for `M`-only and `tail_mode="pad_all"` for `M`/`N`/`K`).
+- [test_bf16.py](test_bf16.py), [test_compile.py](test_compile.py), [test_measurement.py](test_measurement.py), [test_candidate.py](test_candidate.py): 43 unit/compile/contract/packaging tests + isolated candidate build/ISA/exact-equality verification.
 - [train_transformer_bf16.py](train_transformer_bf16.py), [confirm_bf16.py](confirm_bf16.py), [train_gated_bf16.py](train_gated_bf16.py), [sweep_bf16.py](sweep_bf16.py), [bench_small_m.py](bench_small_m.py): End-to-end benchmarks and clock-aware telemetry harnesses.
 
 ## Future work (optional)
