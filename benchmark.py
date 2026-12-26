@@ -133,8 +133,9 @@ def main():
     if args.trials < 3:
         p.error("need at least three trials")
     gpu = torch.cuda.get_device_properties(0)
-    if "6700S" not in gpu.name or not torch.version.hip:
-        p.error(f"expected ROCm RX 6700S at index 0, got {gpu.name}")
+    import rdna2_build
+    if not torch.version.hip or not rdna2_build.is_rdna2_arch(gpu.gcnArchName):
+        p.error(f"expected an RDNA 2 ROCm GPU at index 0, got {gpu.name} ({gpu.gcnArchName})")
     profile = Path("/sys/firmware/acpi/platform_profile")
     print(json.dumps({
         "gpu": gpu.name, "arch": gpu.gcnArchName, "torch": torch.__version__,

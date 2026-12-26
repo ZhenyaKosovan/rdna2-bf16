@@ -153,8 +153,9 @@ def main():
     if not torch.version.hip or not torch.cuda.is_available():
         parser.error("requires ROCm PyTorch and a visible GPU")
     gpu = torch.cuda.get_device_properties(0)
-    if "6700S" not in gpu.name:
-        parser.error(f"expected the RX 6700S at index 0, got {gpu.name}")
+    import rdna2_build
+    if not rdna2_build.is_rdna2_arch(gpu.gcnArchName):
+        parser.error(f"expected an RDNA 2 ROCm GPU at index 0, got {gpu.name} ({gpu.gcnArchName})")
     profile = Path("/sys/firmware/acpi/platform_profile")
     torch.manual_seed(SEED)
     batch = torch.randn(BATCH, 1024, device="cuda")

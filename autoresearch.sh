@@ -1,15 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-# Match the installed rocBLAS/PyTorch code objects. Only affects this process.
-export HIP_VISIBLE_DEVICES=0 HSA_OVERRIDE_GFX_VERSION=10.3.0 OMP_NUM_THREADS=2
-ulimit -c 0
-if [[ ! -f linear.so || linear.hip -nt linear.so || autoresearch.sh -nt linear.so ]]; then
-    hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared --offload-arch=gfx1030 linear.hip -o linear.so
+# Match the installed rocBLAS/PyTorch code objects unless the user overrides RDNA2_OFFLOAD_ARCH.
+export HIP_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES:-0}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}"
+if [[ -z "${RDNA2_OFFLOAD_ARCH:-}" ]]; then
+    export HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-10.3.0}"
+    OFFLOAD_ARCH="gfx1030"
+else
+    OFFLOAD_ARCH="$RDNA2_OFFLOAD_ARCH"
 fi
-if [[ ! -f linear_reg8x8.so || linear.hip -nt linear_reg8x8.so || autoresearch.sh -nt linear_reg8x8.so ]]; then
-    hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared --offload-arch=gfx1030 \
-        -DBF16_REG_ROWS=8 -DBF16_REG_COLS=8 linear.hip -o linear_reg8x8.so
+ulimit -c 0
+if [[ "$OFFLOAD_ARCH" == "gfx1030" ]]; then
+    CTRL_LIB="linear.so"
+    OPT_LIB="linear_reg8x8.so"
+else
+    CTRL_LIB="linear_${OFFLOAD_ARCH}.so"
+    OPT_LIB="linear_reg8x8_${OFFLOAD_ARCH}.so"
+fi
+if [[ ! -f "$CTRL_LIB" || linear.hip -nt "$CTRL_LIB" || autoresearch.sh -nt "$CTRL_LIB" ]]; then
+    hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared "--offload-arch=$OFFLOAD_ARCH" linear.hip -o "$CTRL_LIB"
+fi
+if [[ ! -f "$OPT_LIB" || linear.hip -nt "$OPT_LIB" || autoresearch.sh -nt "$OPT_LIB" ]]; then
+    hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared "--offload-arch=$OFFLOAD_ARCH" \
+        -DBF16_REG_ROWS=8 -DBF16_REG_COLS=8 linear.hip -o "$OPT_LIB"
 fi
 run=(uv run --offline --no-project --python /usr/bin/python python -u)
 case ${1:-} in

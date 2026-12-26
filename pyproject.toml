@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rdna2-bf16"
+version = "1.1.0"
+description = "Opt-in HIP BF16 training kernels for AMD RDNA 2 GPUs (gfx103x)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Zhenya Kosovan" }]
+keywords = ["amd", "rocm", "hip", "rdna2", "bf16", "bfloat16", "pytorch", "training"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = ["torch"]
+
+[project.urls]
+Homepage = "https://github.com/ZhenyaKosovan/rdna2-bf16"
+Repository = "https://github.com/ZhenyaKosovan/rdna2-bf16"
+
+[project.scripts]
+rdna2-build = "rdna2_build:main"
+
+[tool.setuptools]
+py-modules = ["rdna2", "rdna2_ops", "rdna2_build"]

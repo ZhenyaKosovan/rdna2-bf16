@@ -215,6 +215,46 @@ class BF16CompileAndOpsTests(unittest.TestCase):
         self.assertIn(("bf16_train_forward", "linear_reg8x8.so"), loaded)
         self.assertIn(("bf16_backward", "linear_reg8x8.so"), loaded)
 
+        # Opt-in tail_mode="pad_all" compiles fullgraph=True on unaligned M, N, and K
+        # (both aot_eager and inductor) and matches eager outputs & gradients.
+        for backend in ("aot_eager", "inductor"):
+            with self.subTest(pad_all_backend=backend):
+                pa_eager = DispatchLinear(
+                    100, 130, bias=True, policy="auto", kernel="reg8x8",
+                    tail_mode="pad_all", device="cuda",
+                )
+                pa_comp = DispatchLinear(
+                    100, 130, bias=True, policy="auto", kernel="reg8x8",
+                    tail_mode="pad_all", device="cuda",
+                )
+                pa_comp.load_state_dict(pa_eager.state_dict(), strict=True)
+                compiled_pa = torch.compile(pa_comp, backend=backend, fullgraph=True)
+                loaded.clear()
+                x_e = torch.randn((2, 35, 100), device="cuda", requires_grad=True)
+                x_c = x_e.detach().clone().requires_grad_()
+                dy_pa = torch.randn((2, 35, 130), dtype=torch.bfloat16, device="cuda")
+                with patch.object(rdna2, "_load", side_effect=spy):
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        y_e = pa_eager(x_e)
+                        y_c = compiled_pa(x_c)
+                    g_e = torch.autograd.grad(y_e, (x_e, *pa_eager.parameters()), dy_pa)
+                    g_c = torch.autograd.grad(y_c, (x_c, *pa_comp.parameters()), dy_pa)
+                self.assertEqual(y_c.shape, (2, 35, 130))
+                self.assertTrue(torch.equal(y_e, y_c))
+                # Forward, dX, and dW come directly from our HIP kernel -> exact equality.
+                self.assertTrue(torch.equal(g_e[0], g_c[0]))
+                self.assertTrue(torch.equal(g_e[1], g_c[1]))
+                if backend == "aot_eager":
+                    self.assertTrue(torch.equal(g_e[2], g_c[2]))
+                else:
+                    # Inductor may fuse the FP32 bias sum reduction with a different tree order;
+                    # 1 BF16 ULP is 2^-7 = 0.0078125.
+                    rel_db = ((g_e[2].float() - g_c[2].float()).norm()
+                              / g_e[2].float().norm().clamp_min(1e-12)).item()
+                    self.assertLess(rel_db, 5e-3)
+                self.assertIn(("bf16_train_forward", "linear_reg8x8.so"), loaded)
+                self.assertIn(("bf16_backward", "linear_reg8x8.so"), loaded)
+
         # Compiled misaligned contiguous BF16 input raises authoritatively inside custom_op
         bf_layer = DispatchLinear(64, 128, bias=False, policy="auto", kernel="reg8x8", device="cuda").bfloat16()
         comp_bf = torch.compile(bf_layer, backend="aot_eager", fullgraph=True)

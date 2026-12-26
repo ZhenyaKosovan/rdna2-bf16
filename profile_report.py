@@ -136,9 +136,15 @@ def isa(library, *, expected_config=None):
         def llvm(tool, *args):
             return subprocess.check_output([LLVM / tool, *args], cwd=tmp, text=True)
         llvm('llvm-objdump', '--offloading', 'linear.so')
-        image, = Path(tmp).glob('linear.so.*gfx1030')
+        images = sorted(Path(tmp).glob('linear.so.*gfx103*'))
+        if len(images) != 1:
+            raise ValueError(f'expected 1 RDNA 2 code object in {library}, found {len(images)}')
+        image = images[0]
+        mcpu_match = re.search(r'(gfx103\d)', image.name)
+        if not mcpu_match:
+            raise ValueError(f'could not parse RDNA 2 arch from {image.name}')
         code_hash = hashlib.sha256(image.read_bytes()).hexdigest()
-        text = llvm('llvm-objdump', '-d', '--mcpu=gfx1030', image)
+        text = llvm('llvm-objdump', '-d', f'--mcpu={mcpu_match.group(1)}', image)
         notes = llvm('llvm-readelf', '-n', image)
     return parse_isa(notes, text, expected_config=expected_config, code_object_sha256=code_hash)
 

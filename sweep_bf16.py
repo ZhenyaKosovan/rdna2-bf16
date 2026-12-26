@@ -20,11 +20,13 @@ import torch
 
 from profile_bf16 import sample_hwmon
 from profile_report import isa, validate_isa_resources
+import rdna2_build
 from train_bf16 import (BF16Linear, EPS, LR, MAX_LOSS_GAP, ROUNDS, SEED, STEPS, WARMUP,
                         autoencoder, evaluate, measure, preflight, train_step, validate_update)
 
 ROOT = Path(__file__).resolve().parent
-FLAGS = ['-O3', '-Wall', '-Wextra', '-std=c++17', '-fPIC', '-shared', '--offload-arch=gfx1030']
+BASE_FLAGS = ['-O3', '-Wall', '-Wextra', '-std=c++17', '-fPIC', '-shared']
+FLAGS = [*BASE_FLAGS, '--offload-arch=gfx1030']
 # Each candidate differs from the 64 x 64, 4 x 4, unroll-4 control by one knob.
 # 'control' builds the exact same kernel in the temporary directory for A/A calibration.
 CANDIDATES = {
@@ -60,12 +62,14 @@ CLOCK_MATCHED_RULE = {
 }
 
 
-def build(directory, candidate_flags, *, module_name='rdna2_candidate'):
+def build(directory, candidate_flags, *, module_name='rdna2_candidate', arch=None):
     # The binding resolves linear.so relative to __file__. Load a private copy
     # of the unmodified binding so both shared objects can run interleaved.
+    target_arch = rdna2_build.validate_arch(arch) if arch is not None else rdna2_build.detect_arch()
     source = shutil.copy(ROOT / 'rdna2.py', directory)
-    lib_path = Path(directory) / 'linear.so'
-    cmd = ['hipcc', *FLAGS, *candidate_flags, str(ROOT / 'linear.hip'), '-o', str(lib_path)]
+    lib_path = Path(directory) / rdna2_build.library_filename('control', target_arch)
+    flags = [*BASE_FLAGS, f'--offload-arch={target_arch}']
+    cmd = [rdna2_build.find_hipcc(), *flags, *candidate_flags, str(ROOT / 'linear.hip'), '-o', str(lib_path)]
     subprocess.run(cmd, check=True)
     spec = importlib.util.spec_from_file_location(module_name, source)
     module = importlib.util.module_from_spec(spec)
@@ -515,8 +519,8 @@ def main():
     if args.steps_per_round <= 0:
         parser.error('--steps-per-round must be positive')
     props = torch.cuda.get_device_properties(0)
-    if not torch.version.hip or '6700S' not in props.name:
-        parser.error('expected RX 6700S on ROCm')
+    if not torch.version.hip or not rdna2_build.is_rdna2_arch(props.gcnArchName):
+        parser.error(f'expected an RDNA 2 ROCm GPU, got {props.name} ({props.gcnArchName})')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
     baseline_flags = CANDIDATES[args.baseline]
     candidate_flags = CANDIDATES[args.variant]

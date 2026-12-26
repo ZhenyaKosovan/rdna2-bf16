@@ -499,3 +499,109 @@ class BF16TrainingTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             DispatchLinear(64, 128, tail_mode="invalid")
+
+    def test_tail_mode_pad_all_mnk_2d_3d_bias_and_summary(self):
+        rng = torch.Generator().manual_seed(1769)
+        cases = (
+            ((128, 64), 100, 0, 28, 0),       # unaligned N only
+            ((128, 100), 64, 0, 0, 28),       # unaligned K only
+            ((128, 100), 130, 0, 62, 28),     # unaligned N and K
+            ((70, 100), 130, 58, 62, 28),     # all three unaligned (2D)
+            ((2, 35, 100), 130, 58, 62, 28),  # all three unaligned (3D)
+            ((1, 1), 1, 63, 63, 63),          # minimum edge dims
+        )
+        for shape, n_out, exp_pm, exp_pn, exp_pk in cases:
+            k_in = shape[-1]
+            for use_bias in (False, True):
+                with self.subTest(shape=shape, n_out=n_out, bias=use_bias):
+                    stock = torch.nn.Linear(k_in, n_out, bias=use_bias, device="cuda")
+                    padded = DispatchLinear(
+                        k_in, n_out, bias=use_bias, policy="auto", kernel="reg8x8",
+                        tail_mode="pad_all", device="cuda",
+                    )
+                    padded.load_state_dict(stock.state_dict(), strict=True)
+                    x_s = torch.randn(shape, generator=rng).cuda().requires_grad_()
+                    x_p = x_s.detach().clone().requires_grad_()
+                    dy = torch.randn((*shape[:-1], n_out), generator=rng).bfloat16().cuda()
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        y_s = stock(x_s)
+                        y_p = padded(x_p)
+                    g_s = torch.autograd.grad(y_s, (x_s, *stock.parameters()), dy)
+                    g_p = torch.autograd.grad(y_p, (x_p, *padded.parameters()), dy)
+                    self.assertEqual(y_p.shape, y_s.shape)
+                    self.assertEqual(padded.adapter_calls, 1)
+                    self.assertEqual(padded.padded_calls, 1)
+                    self.assertEqual(padded.padded_rows, exp_pm)
+                    self.assertEqual(padded.padded_cols, exp_pn)
+                    self.assertEqual(padded.padded_k, exp_pk)
+                    self.assertEqual(padded.stock_calls, 0)
+                    for ref, act in zip((y_s, *g_s), (y_p, *g_p), strict=True):
+                        rel = ((act.float() - ref.float()).norm() / ref.float().norm().clamp_min(1e-12)).item()
+                        self.assertLess(rel, 0.01)
+
+        # Aligned dimensions do zero padding even under tail_mode="pad_all"
+        aligned = DispatchLinear(64, 128, bias=False, policy="auto", tail_mode="pad_all", device="cuda")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            aligned(torch.randn((64, 64), device="cuda"))
+        self.assertEqual(aligned.adapter_calls, 1)
+        self.assertEqual(aligned.padded_calls, 0)
+        self.assertEqual((aligned.padded_rows, aligned.padded_cols, aligned.padded_k), (0, 0, 0))
+
+        # replace_linear(..., tail_mode="pad_all") propagates and aggregates stats in dispatch_summary
+        model = torch.nn.Sequential(
+            torch.nn.Linear(100, 130, bias=False),
+            torch.nn.SiLU(),
+            torch.nn.Linear(130, 70, bias=True),
+        ).cuda()
+        replace_linear(model, policy="auto", tail_mode="pad_all")
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            out = model(torch.randn((2, 35, 100), device="cuda"))
+        self.assertEqual(out.shape, (2, 35, 70))
+        summary = dispatch_summary(model)
+        self.assertEqual(summary["adapter_calls"], 2)
+        self.assertEqual(summary["padded_calls"], 2)
+        self.assertEqual(summary["padded_rows"], 58 * 2)
+        self.assertEqual(summary["padded_cols"], 62 + 58)
+        self.assertEqual(summary["padded_k"], 28 + 62)
+        self.assertEqual(summary["fallback_calls"], 0)
+
+    def test_rdna2_build_arch_helpers_and_on_demand_build(self):
+        import os
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        import rdna2_build
+        from profile_report import isa, validate_isa_resources
+
+        self.assertEqual(rdna2_build.normalize_arch("gfx1031:sramecc-:xnack-"), "gfx1031")
+        for arch in rdna2_build.SUPPORTED_RDNA2_ARCHES:
+            self.assertTrue(rdna2_build.is_rdna2_arch(arch))
+        for bad in ("gfx90a", "gfx1100", "sm_80", ""):
+            self.assertFalse(rdna2_build.is_rdna2_arch(bad))
+            with self.assertRaises(ValueError):
+                rdna2_build.validate_arch(bad)
+
+        self.assertEqual(rdna2_build.library_filename("control", "gfx1030"), "linear.so")
+        self.assertEqual(rdna2_build.library_filename("reg8x8", "gfx1030"), "linear_reg8x8.so")
+        self.assertEqual(rdna2_build.library_filename("control", "gfx1031"), "linear_gfx1031.so")
+        self.assertEqual(rdna2_build.library_filename("reg8x8", "gfx1032"), "linear_reg8x8_gfx1032.so")
+        self.assertEqual(rdna2_build.kernel_for_library_name("linear_reg8x8_gfx1031.so"), "reg8x8")
+        self.assertIsNone(rdna2_build.kernel_for_library_name("does_not_exist.so"))
+
+        # Verify resolve_library_path honors auto_build=False and builds on demand into RDNA2_CACHE_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_mod = Path(tmp) / "empty_mod"
+            cache_dir = Path(tmp) / "cache"
+            empty_mod.mkdir()
+            with patch.dict(os.environ, {"RDNA2_CACHE_DIR": str(cache_dir)}):
+                with self.assertRaises(FileNotFoundError):
+                    rdna2_build.resolve_library_path(
+                        "linear_reg8x8.so", arch="gfx1030", module_dir=empty_mod, auto_build=False
+                    )
+                built = rdna2_build.resolve_library_path(
+                    "linear_reg8x8.so", arch="gfx1030", module_dir=empty_mod, auto_build=True
+                )
+                self.assertEqual(built, cache_dir / "linear_reg8x8.so")
+                self.assertTrue(built.is_file())
+                info = isa(built, expected_config=(64, 8, 8, 4, False))
+                validate_isa_resources(info, (64, 8, 8, 4, False))

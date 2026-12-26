@@ -222,8 +222,9 @@ def main():
     p.add_argument("--kernel", choices=sorted(BF16_KERNELS), default=DEFAULT_BF16_KERNEL,
                    help=f"BF16 HIP kernel to profile (default: {DEFAULT_BF16_KERNEL})")
     args = p.parse_args()
-    if not torch.version.hip or '6700S' not in torch.cuda.get_device_name(0):
-        p.error('requires RX 6700S on ROCm')
+    import rdna2_build
+    if not torch.version.hip or not rdna2_build.is_rdna2_arch(torch.cuda.get_device_properties(0).gcnArchName):
+        p.error('requires an RDNA 2 GPU on ROCm')
     torch.manual_seed(SEED)
     x = torch.randn(BATCH, 1024, device='cuda')
     stock, adapter = autoencoder(), autoencoder(partial(BF16Linear, kernel=args.kernel))

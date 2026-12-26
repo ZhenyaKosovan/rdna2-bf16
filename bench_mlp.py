@@ -24,8 +24,9 @@ def swiglu(x, weights, project):
 @torch.inference_mode()
 def main():
     gpu = torch.cuda.get_device_properties(0)
-    if "6700S" not in gpu.name or not torch.version.hip:
-        raise RuntimeError(f"expected ROCm RX 6700S, got {gpu.name}")
+    import rdna2_build
+    if not torch.version.hip or not rdna2_build.is_rdna2_arch(gpu.gcnArchName):
+        raise RuntimeError(f"expected an RDNA 2 ROCm GPU, got {gpu.name} ({gpu.gcnArchName})")
     print(json.dumps({"gpu": gpu.name, "torch": torch.__version__, "hip": torch.version.hip,
                       "hidden": HIDDEN, "intermediate": INTERMEDIATE,
                       "trials": TRIALS, "seed": SEED}), flush=True)

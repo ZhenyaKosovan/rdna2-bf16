@@ -1,4 +1,4 @@
-"""RX 6700S BF16 inference and tiled training adapters. See linear.hip."""
+"""AMD RDNA 2 (gfx103x) BF16 inference and tiled training adapters. See linear.hip."""
 
 from collections import Counter
 import ctypes as ct
@@ -10,6 +10,7 @@ import sys
 import torch
 import torch.nn.functional as F
 
+import rdna2_build
 import rdna2_ops
 
 
@@ -18,6 +19,7 @@ BF16_KERNELS = {
     "reg8x8": "linear_reg8x8.so",
 }
 DEFAULT_BF16_KERNEL = "reg8x8"
+_UNSET = object()
 
 _MODULE_DIR = Path(__file__).resolve().parent
 _BINDING_IDS: dict[str, str] = {}
@@ -45,11 +47,15 @@ for _lib_name in BF16_KERNELS.values():
 @cache
 def _load(device, symbol="bf16_linear", library_name="linear.so"):
     gpu = torch.cuda.get_device_properties(device)
-    if "6700S" not in gpu.name or gpu.gcnArchName.split(":")[0] != "gfx1030":
-        raise ValueError("requires RX 6700S and the gfx1030 ROCm compatibility target")
-    lib_path = Path(__file__).with_name(library_name)
-    if not lib_path.exists():
-        raise FileNotFoundError(f"missing compiled HIP library: {lib_path}")
+    arch = rdna2_build.normalize_arch(gpu.gcnArchName)
+    if not rdna2_build.is_rdna2_arch(arch):
+        raise ValueError(
+            f"requires an RDNA 2 ROCm GPU ({', '.join(rdna2_build.SUPPORTED_RDNA2_ARCHES)}), "
+            f"got {gpu.name} ({gpu.gcnArchName})"
+        )
+    lib_path = rdna2_build.resolve_library_path(
+        library_name, arch=arch, module_dir=_MODULE_DIR
+    )
     lib = ct.CDLL(str(lib_path))
     fn = getattr(lib, symbol)
     pointers, dims = {
@@ -190,7 +196,7 @@ def _device_supported(device_index):
     if not torch.version.hip or not torch.cuda.is_available():
         return False
     gpu = torch.cuda.get_device_properties(device_index)
-    return "6700S" in gpu.name and gpu.gcnArchName.split(":")[0] == "gfx1030"
+    return rdna2_build.is_rdna2_arch(gpu.gcnArchName)
 
 
 _SUPPORTED_DEVICES = frozenset(
@@ -198,7 +204,9 @@ _SUPPORTED_DEVICES = frozenset(
 ) if (torch.version.hip and torch.cuda.is_available()) else frozenset()
 
 
-def _training_unsupported_reason(x, weight, bias, dtype, *, allow_nd=False, allow_unaligned_m=False):
+def _training_unsupported_reason(
+    x, weight, bias, dtype, *, allow_nd=False, allow_unaligned_m=False, allow_unaligned_nk=False
+):
     """Return a short reason string if operands violate the tiled training contract."""
     if not torch.version.hip or not x.is_cuda:
         return "unsupported_device"
@@ -219,10 +227,12 @@ def _training_unsupported_reason(x, weight, bias, dtype, *, allow_nd=False, allo
     if any(d <= 0 for d in x.shape) or n <= 0 or k <= 0:
         return "unsupported_shape"
     m = math.prod(x.shape[:-1])
-    if (not allow_unaligned_m and m % 64) or n % 64 or k % 64:
+    if (not allow_unaligned_m and m % 64) or (not allow_unaligned_nk and (n % 64 or k % 64)):
         return "unaligned_tile_dim"
     m_check = ((m + 63) // 64) * 64 if allow_unaligned_m else m
-    if max(m_check, n, k) > 65535 * 64 or max(m_check * n, m_check * k, n * k) > 2**31 - 1:
+    n_check = ((n + 63) // 64) * 64 if allow_unaligned_nk else n
+    k_check = ((k + 63) // 64) * 64 if allow_unaligned_nk else k
+    if max(m_check, n_check, k_check) > 65535 * 64 or max(m_check * n_check, m_check * k_check, n_check * k_check) > 2**31 - 1:
         return "oversized_matrix"
     autocast_on = torch.is_autocast_enabled("cuda")
     if autocast_on and torch.get_autocast_dtype("cuda") != dtype:
@@ -318,8 +328,8 @@ def _init_dispatch_attrs(module, *, policy="auto", kernel=None, adapter=None,
         raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
     if backward_impl not in ("copy", "direct"):
         raise ValueError("backward_impl must be 'copy' or 'direct'")
-    if tail_mode not in ("fallback", "pad"):
-        raise ValueError("tail_mode must be 'fallback' or 'pad'")
+    if tail_mode not in ("fallback", "pad", "pad_all"):
+        raise ValueError("tail_mode must be 'fallback', 'pad', or 'pad_all'")
     module.policy = policy
     module.kernel = kernel
     module.adapter = adapter
@@ -328,6 +338,8 @@ def _init_dispatch_attrs(module, *, policy="auto", kernel=None, adapter=None,
     module.adapter_calls = 0
     module.padded_calls = 0
     module.padded_rows = 0
+    module.padded_cols = 0
+    module.padded_k = 0
     module.stock_calls = 0
     module.intentional_stock_calls = 0
     module.fallback_counts = Counter()
@@ -341,6 +353,8 @@ class DispatchLinear(torch.nn.Linear):
     fallback applies only to pre-checked unsupported inputs in 'auto' mode.
     When tail_mode='pad', inputs whose only incompatibility is M % 64 != 0 are
     zero-padded along flattened M to the next multiple of 64 and sliced back.
+    When tail_mode='pad_all', unaligned M, N, and/or K dimensions are all
+    zero-padded in BF16 to multiples of 64 and outputs sliced back.
     """
 
     def __init__(self, *args, policy="auto", kernel=None, adapter=None,
@@ -355,6 +369,8 @@ class DispatchLinear(torch.nn.Linear):
         self.adapter_calls = 0
         self.padded_calls = 0
         self.padded_rows = 0
+        self.padded_cols = 0
+        self.padded_k = 0
         self.stock_calls = 0
         self.intentional_stock_calls = 0
         self.fallback_counts.clear()
@@ -364,11 +380,13 @@ class DispatchLinear(torch.nn.Linear):
             x, self.weight, self.bias, torch.bfloat16, allow_nd=True
         )
 
-    def _call_adapter(self, x):
+    def _call_adapter(self, x, weight=None, bias=_UNSET):
+        w = self.weight if weight is None else weight
+        b = self.bias if bias is _UNSET else bias
         if self.adapter is not None:
-            return self.adapter(x, self.weight, self.bias, backward_impl=self.backward_impl)
+            return self.adapter(x, w, b, backward_impl=self.backward_impl)
         return bf16_linear(
-            x, self.weight, self.bias,
+            x, w, b,
             backward_impl=self.backward_impl, kernel=self.kernel,
         )
 
@@ -381,25 +399,49 @@ class DispatchLinear(torch.nn.Linear):
                 self.intentional_stock_calls += 1
             return out
         reason = self.unsupported_reason(input)
-        if reason == "unaligned_tile_dim" and self.tail_mode == "pad":
+        if reason == "unaligned_tile_dim" and self.tail_mode in ("pad", "pad_all"):
+            allow_nk = self.tail_mode == "pad_all"
             pad_reason = _training_unsupported_reason(
                 input, self.weight, self.bias, torch.bfloat16,
-                allow_nd=True, allow_unaligned_m=True,
+                allow_nd=True, allow_unaligned_m=True, allow_unaligned_nk=allow_nk,
             )
             if pad_reason is None:
                 lead_shape = input.shape[:-1]
                 m_flat = math.prod(lead_shape)
                 k = input.shape[-1]
+                n = self.weight.shape[0]
                 m_pad = ((m_flat + 63) // 64) * 64
-                pad_rows = m_pad - m_flat
+                n_pad = ((n + 63) // 64) * 64 if allow_nk else n
+                k_pad = ((k + 63) // 64) * 64 if allow_nk else k
+                pad_m = m_pad - m_flat
+                pad_n = n_pad - n
+                pad_k = k_pad - k
+                # Cast to BF16 before padding so F.pad moves 2B/elem (autograd restores FP32 grads).
                 x2 = input.reshape(m_flat, k)
-                x_pad = F.pad(x2, (0, 0, 0, pad_rows))
-                y_pad = self._call_adapter(x_pad)
-                out = y_pad[:m_flat].reshape(*lead_shape, self.weight.shape[0])
+                if pad_m or pad_k:
+                    x_bf16 = x2.to(torch.bfloat16) if x2.dtype != torch.bfloat16 else x2
+                    x_call = F.pad(x_bf16, (0, pad_k, 0, pad_m))
+                else:
+                    x_call = x2
+                if pad_n or pad_k:
+                    w_bf16 = self.weight.to(torch.bfloat16) if self.weight.dtype != torch.bfloat16 else self.weight
+                    w_call = F.pad(w_bf16, (0, pad_k, 0, pad_n))
+                else:
+                    w_call = self.weight
+                if self.bias is not None and pad_n:
+                    b_bf16 = self.bias.to(torch.bfloat16) if self.bias.dtype != torch.bfloat16 else self.bias
+                    b_call = F.pad(b_bf16, (0, pad_n))
+                else:
+                    b_call = self.bias
+                y_pad = self._call_adapter(x_call, weight=w_call, bias=b_call)
+                y_slice = y_pad[:m_flat, :n] if (pad_m or pad_n) else y_pad
+                out = y_slice.reshape(*lead_shape, n)
                 if not compiling:
                     self.adapter_calls += 1
                     self.padded_calls += 1
-                    self.padded_rows += int(pad_rows)
+                    self.padded_rows += int(pad_m)
+                    self.padded_cols += int(pad_n)
+                    self.padded_k += int(pad_k)
                 return out
             reason = pad_reason
         if reason is not None:
@@ -418,7 +460,7 @@ class DispatchLinear(torch.nn.Linear):
 
 _DISPATCH_ATTRS = frozenset({
     "policy", "kernel", "adapter", "backward_impl", "tail_mode",
-    "adapter_calls", "padded_calls", "padded_rows",
+    "adapter_calls", "padded_calls", "padded_rows", "padded_cols", "padded_k",
     "stock_calls", "intentional_stock_calls", "fallback_counts",
 })
 
@@ -493,8 +535,8 @@ def replace_linear(model, *, kernel=None, policy="auto", backward_impl="direct",
         raise ValueError(f"unknown BF16 kernel: {kernel!r}; expected one of {sorted(BF16_KERNELS)}")
     if backward_impl not in ("copy", "direct"):
         raise ValueError("backward_impl must be 'copy' or 'direct'")
-    if tail_mode not in ("fallback", "pad"):
-        raise ValueError("tail_mode must be 'fallback' or 'pad'")
+    if tail_mode not in ("fallback", "pad", "pad_all"):
+        raise ValueError("tail_mode must be 'fallback', 'pad', or 'pad_all'")
     skip_set = set(skip_names)
     entries = _collect_module_paths(model)
     for mod, paths in entries.values():
@@ -516,6 +558,8 @@ def dispatch_summary(model):
     total_adapter = 0
     total_padded = 0
     total_padded_rows = 0
+    total_padded_cols = 0
+    total_padded_k = 0
     total_stock = 0
     total_intentional = 0
     total_fallbacks = Counter()
@@ -529,6 +573,8 @@ def dispatch_summary(model):
         total_adapter += mod.adapter_calls
         total_padded += mod.padded_calls
         total_padded_rows += mod.padded_rows
+        total_padded_cols += mod.padded_cols
+        total_padded_k += mod.padded_k
         total_stock += mod.stock_calls
         total_intentional += mod.intentional_stock_calls
         total_fallbacks.update(fb)
@@ -541,6 +587,8 @@ def dispatch_summary(model):
             "adapter_calls": mod.adapter_calls,
             "padded_calls": mod.padded_calls,
             "padded_rows": mod.padded_rows,
+            "padded_cols": mod.padded_cols,
+            "padded_k": mod.padded_k,
             "stock_calls": mod.stock_calls,
             "intentional_stock_calls": mod.intentional_stock_calls,
             "fallback_counts": fb,
@@ -552,6 +600,8 @@ def dispatch_summary(model):
         "adapter_calls": total_adapter,
         "padded_calls": total_padded,
         "padded_rows": total_padded_rows,
+        "padded_cols": total_padded_cols,
+        "padded_k": total_padded_k,
         "stock_calls": total_stock,
         "intentional_stock_calls": total_intentional,
         "fallback_calls": sum(total_fallbacks.values()),

@@ -576,8 +576,9 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     props = torch.cuda.get_device_properties(0)
-    if not torch.version.hip or '6700S' not in props.name:
-        raise SystemExit('expected RX 6700S on ROCm')
+    import rdna2_build
+    if not torch.version.hip or not rdna2_build.is_rdna2_arch(props.gcnArchName):
+        raise SystemExit(f'expected an RDNA 2 ROCm GPU, got {props.name} ({props.gcnArchName})')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
     ac_online_start = read_ac_online()
     cand_flags = CANDIDATES[args.variant]
