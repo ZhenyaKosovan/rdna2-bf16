@@ -178,7 +178,19 @@ def check_lm_health(model, opt, expected_steps):
             raise RuntimeError(f'{name}: vanished second moments')
 
 
-def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_perm):
+def _bitwise_equal(a, b):
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    a_c, b_c = a.detach().contiguous(), b.detach().contiguous()
+    if a_c.dtype == torch.bfloat16:
+        return torch.equal(a_c.view(torch.uint16), b_c.view(torch.uint16))
+    if a_c.dtype == torch.float32:
+        return torch.equal(a_c.view(torch.int32), b_c.view(torch.int32))
+    return torch.equal(a_c, b_c)
+
+
+def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_perm,
+                            baseline_kernel='reg8x8', candidate_kernel='m128'):
     total_steps = WARMUP + ROUNDS * STEPS
     schedule = build_schedule(start_perm, ROUNDS)
     ref = TinyLlamaLM().cuda()
@@ -195,10 +207,14 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
         return m
 
     memory = {
-        mode: measure_lm_memory(lambda m=mode: make_model(m), init_state, train_x[0], train_y[0])
-        for mode in ('stock', 'control', 'reg8x8')
+        key: measure_lm_memory(lambda m=mode: make_model(m), init_state, train_x[0], train_y[0])
+        for key, mode in (('stock', 'stock'), ('control', baseline_kernel), ('candidate', candidate_kernel))
     }
-    models = {'stock': make_model('stock'), 'control': make_model('control'), 'candidate': make_model('reg8x8')}
+    models = {
+        'stock': make_model('stock'),
+        'control': make_model(baseline_kernel),
+        'candidate': make_model(candidate_kernel),
+    }
     opts = {k: torch.optim.AdamW(m.parameters(), lr=LR, eps=EPS) for k, m in models.items()}
     cursors = {k: 0 for k in models}
 
@@ -242,10 +258,10 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
             'dispatch_summary': {
                 k: v for k, v in summary.items() if k != 'by_module'
             } if summary is not None else None,
-            'memory': memory['reg8x8' if key == 'candidate' else key],
+            'memory': memory[key],
         }
 
-    # Check stock CE gap <= 2% AND exact control == candidate final params, grads & AdamW moments!
+    # Check stock CE gap <= 2% AND strict bitwise baseline == candidate final params, grads & AdamW moments!
     stock_loss = backends['stock']['final_eval_loss']
     rel_gaps = {}
     for key in ('control', 'candidate'):
@@ -261,15 +277,20 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
         if id(pc) in seen_params:
             continue
         seen_params.add(id(pc))
-        if not torch.equal(pc.detach(), pk.detach()) or not torch.equal(pc.grad, pk.grad):
-            raise RuntimeError(f'eager Transformer: control vs reg8x8 param/grad mismatch: {name}')
+        if not _bitwise_equal(pc, pk) or not _bitwise_equal(pc.grad, pk.grad):
+            raise RuntimeError(f'eager Transformer: {baseline_kernel} vs {candidate_kernel} param/grad mismatch: {name}')
         sc, sk = opts['control'].state[pc], opts['candidate'].state[pk]
         for s_key in ('step', 'exp_avg', 'exp_avg_sq'):
-            if not torch.equal(sc[s_key], sk[s_key]):
-                raise RuntimeError(f'eager Transformer: control vs reg8x8 AdamW[{s_key}] mismatch: {name}')
+            if not _bitwise_equal(sc[s_key], sk[s_key]):
+                raise RuntimeError(f'eager Transformer: {baseline_kernel} vs {candidate_kernel} AdamW[{s_key}] mismatch: {name}')
 
     round_tel, _, _ = summarize_telemetry(round_windows, capture.samples)
+    cand_vs_base_pct = 100 * (
+        1 - backends['candidate']['median_step_ms'] / backends['control']['median_step_ms']
+    )
     return {
+        'baseline_kernel': baseline_kernel,
+        'candidate_kernel': candidate_kernel,
         'schedule': [list(p) for p in schedule],
         'initial_eval_loss': initial_eval,
         'tokens_per_step': tokens_per_step,
@@ -281,9 +302,8 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
             k: backends['stock']['median_step_ms'] / backends[k]['median_step_ms']
             for k in ('control', 'candidate')
         },
-        'reg8x8_vs_control_reduction_pct': 100 * (
-            1 - backends['candidate']['median_step_ms'] / backends['control']['median_step_ms']
-        ),
+        'candidate_vs_baseline_reduction_pct': cand_vs_base_pct,
+        'reg8x8_vs_control_reduction_pct': cand_vs_base_pct,
         'backends': backends,
         'hwmon_device': capture.device_info,
         'sampler_health': capture.health(),
@@ -291,19 +311,19 @@ def run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, start_
     }
 
 
-def run_compiled_pair(init_state, train_x, train_y, eval_x, eval_y):
-    """Benchmark torch.compile(backend='inductor') stock vs reg8x8 end-to-end."""
+def run_compiled_pair(init_state, train_x, train_y, eval_x, eval_y, candidate_kernel='m128'):
+    """Benchmark torch.compile(backend='inductor') stock vs candidate_kernel end-to-end."""
     torch._dynamo.reset()
     total_steps = WARMUP + ROUNDS * STEPS
     ref = TinyLlamaLM().cuda()
     ref.load_state_dict(init_state, strict=True)
     initial_eval = eval_lm(ref, ref, eval_x, eval_y)
 
-    raw_models = {'stock': TinyLlamaLM().cuda(), 'reg8x8': TinyLlamaLM().cuda()}
+    raw_models = {'stock': TinyLlamaLM().cuda(), candidate_kernel: TinyLlamaLM().cuda()}
     for k, m in raw_models.items():
         m.load_state_dict(init_state, strict=True)
-        if k == 'reg8x8':
-            replace_linear(m, kernel='reg8x8', policy='auto', tail_mode='fallback')
+        if k == candidate_kernel:
+            replace_linear(m, kernel=candidate_kernel, policy='auto', tail_mode='fallback')
 
     compiled = {k: torch.compile(m, backend='inductor', fullgraph=True) for k, m in raw_models.items()}
     opts = {k: torch.optim.AdamW(m.parameters(), lr=LR, eps=EPS) for k, m in raw_models.items()}
@@ -318,14 +338,14 @@ def run_compiled_pair(init_state, train_x, train_y, eval_x, eval_y):
         opts[key].step()
 
     # Warmup includes inductor compilation (excluded from timed rounds).
-    for key in ('stock', 'reg8x8'):
+    for key in ('stock', candidate_kernel):
         for _ in range(WARMUP):
             step_for(key)
         torch.cuda.synchronize()
 
-    times = {'stock': [], 'reg8x8': []}
+    times = {'stock': [], candidate_kernel: []}
     for r in range(ROUNDS):
-        order = ['stock', 'reg8x8'] if r % 2 == 0 else ['reg8x8', 'stock']
+        order = ['stock', candidate_kernel] if r % 2 == 0 else [candidate_kernel, 'stock']
         for key in order:
             t0 = time.perf_counter_ns()
             for _ in range(STEPS):
@@ -347,7 +367,7 @@ def run_compiled_pair(init_state, train_x, train_y, eval_x, eval_y):
             'tokens_per_sec': tokens_per_step / (med / 1000.0),
             'step_ms': times[key],
         }
-    gap = abs(out['reg8x8']['final_eval_loss'] - out['stock']['final_eval_loss']) / max(
+    gap = abs(out[candidate_kernel]['final_eval_loss'] - out['stock']['final_eval_loss']) / max(
         out['stock']['final_eval_loss'], 1e-12
     )
     if gap > MAX_LOSS_GAP:
@@ -355,15 +375,16 @@ def run_compiled_pair(init_state, train_x, train_y, eval_x, eval_y):
     return {
         'fullgraph': True,
         'backend': 'inductor',
+        'candidate_kernel': candidate_kernel,
         'initial_eval_loss': initial_eval,
         'relative_eval_loss_gap_vs_stock': gap,
-        'speedup_vs_stock': out['stock']['median_step_ms'] / out['reg8x8']['median_step_ms'],
-        'wins': sum(c < s for s, c in zip(times['stock'], times['reg8x8'], strict=True)),
+        'speedup_vs_stock': out['stock']['median_step_ms'] / out[candidate_kernel]['median_step_ms'],
+        'wins': sum(c < s for s, c in zip(times['stock'], times[candidate_kernel], strict=True)),
         'backends': out,
     }
 
 
-def run_irregular_seq_check(init_state):
+def run_irregular_seq_check(init_state, candidate_kernel='m128'):
     """Verify end-to-end Transformer with irregular T=125 (M_flat=1000) under tail_mode='pad'."""
     train_x, train_y, eval_x, eval_y = make_token_batches(BATCH, IRREGULAR_SEQ, 10, SEED + 7)
     ref = TinyLlamaLM().cuda()
@@ -372,7 +393,7 @@ def run_irregular_seq_check(init_state):
     m_pad = TinyLlamaLM().cuda()
     m_stock.load_state_dict(init_state, strict=True)
     m_pad.load_state_dict(init_state, strict=True)
-    replace_linear(m_pad, kernel='reg8x8', policy='auto', tail_mode='pad')
+    replace_linear(m_pad, kernel=candidate_kernel, policy='auto', tail_mode='pad')
     opt_s = torch.optim.AdamW(m_stock.parameters(), lr=LR, eps=EPS)
     opt_p = torch.optim.AdamW(m_pad.parameters(), lr=LR, eps=EPS)
 
@@ -423,6 +444,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--start-perm', type=int, default=0, choices=range(6))
     parser.add_argument('--skip-compile', action='store_true')
+    parser.add_argument('--baseline-kernel', choices=sorted(BF16_KERNELS), default='reg8x8')
+    parser.add_argument('--candidate-kernel', choices=sorted(BF16_KERNELS), default='m128')
     args = parser.parse_args()
     props = torch.cuda.get_device_properties(0)
     import rdna2_build
@@ -440,9 +463,14 @@ def main():
 
     total_steps = WARMUP + ROUNDS * STEPS
     train_x, train_y, eval_x, eval_y = make_token_batches(BATCH, SEQ_LEN, total_steps, SEED)
-    eager = run_eager_three_backend(init_state, train_x, train_y, eval_x, eval_y, args.start_perm)
-    compiled = None if args.skip_compile else run_compiled_pair(init_state, train_x, train_y, eval_x, eval_y)
-    irregular = run_irregular_seq_check(init_state)
+    eager = run_eager_three_backend(
+        init_state, train_x, train_y, eval_x, eval_y, args.start_perm,
+        baseline_kernel=args.baseline_kernel, candidate_kernel=args.candidate_kernel,
+    )
+    compiled = None if args.skip_compile else run_compiled_pair(
+        init_state, train_x, train_y, eval_x, eval_y, candidate_kernel=args.candidate_kernel,
+    )
+    irregular = run_irregular_seq_check(init_state, candidate_kernel=args.candidate_kernel)
 
     lib_hashes = {
         k: hashlib.sha256((ROOT / fname).read_bytes()).hexdigest()

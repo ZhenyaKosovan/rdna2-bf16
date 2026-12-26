@@ -33,6 +33,16 @@ BASE_HIPCC_FLAGS = (
 KERNEL_SPECS: dict[str, tuple[str, tuple[str, ...]]] = {
     "control": ("linear", ()),
     "reg8x8": ("linear_reg8x8", ("-DBF16_REG_ROWS=8", "-DBF16_REG_COLS=8")),
+    "m128": (
+        "linear_m128",
+        (
+            "-DBF16_ROWS=128",
+            "-DBF16_REG_ROWS=8",
+            "-DBF16_REG_COLS=8",
+            "-DBF16_VEC_EPILOGUE=1",
+            "-DBF16_MIN_WAVES_PER_EU=6",
+        ),
+    ),
 }
 
 

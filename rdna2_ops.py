@@ -88,6 +88,8 @@ def _launch_forward(x: torch.Tensor, weight: torch.Tensor, bias: Optional[torch.
     bias_ptr = None
     if bias is not None:
         bias = bias.contiguous()
+        if bias.data_ptr() % 16:
+            bias = bias.clone()
         bias_ptr = bias.data_ptr()
     out = x.new_empty((m, n), dtype=torch.bfloat16)
     with torch.cuda.device(x.device):

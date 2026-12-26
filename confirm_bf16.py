@@ -87,34 +87,57 @@ def validate_three_backend_recorder(round_windows, times, schedule, steps=STEPS)
             raise ValueError(f'timing mismatch at {(round_idx, backend)}')
 
 
+def _bitwise_equal(a, b):
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    a_c, b_c = a.detach().contiguous(), b.detach().contiguous()
+    if a_c.dtype == torch.bfloat16:
+        return torch.equal(a_c.view(torch.uint16), b_c.view(torch.uint16))
+    if a_c.dtype == torch.float32:
+        return torch.equal(a_c.view(torch.int32), b_c.view(torch.int32))
+    return torch.equal(a_c, b_c)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('variant', nargs='?', default='reg8x8', choices=CANDIDATES)
+    parser.add_argument('variant', nargs='?', default='m128', choices=CANDIDATES)
+    parser.add_argument('--baseline', default='control', choices=CANDIDATES,
+                        help='baseline HIP kernel variant to compare against (default: control)')
     parser.add_argument('--start-perm', type=int, default=0, choices=range(6),
                         help='starting permutation index (0..5) for 3-backend rotation')
     parser.add_argument('--sample-interval-ms', type=float, default=5.0)
     args = parser.parse_args()
     props = torch.cuda.get_device_properties(0)
     import rdna2_build
+    from contextlib import ExitStack
     if not torch.version.hip or not rdna2_build.is_rdna2_arch(props.gcnArchName):
         parser.error(f'expected an RDNA 2 ROCm GPU, got {props.name} ({props.gcnArchName})')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
     ac_online_start = read_ac_online()
     schedule = build_schedule(args.start_perm, ROUNDS)
+    base_flags = CANDIDATES[args.baseline]
     cand_flags = CANDIDATES[args.variant]
 
-    with tempfile.TemporaryDirectory() as directory:
-        cand_mod, cand_lib = build(directory, cand_flags, module_name='rdna2_confirm_candidate')
-        ctrl_isa = isa(ROOT / 'linear.so', expected_config=EXPECTED_CONFIG['control'])
+    with ExitStack() as stack:
+        cand_dir = stack.enter_context(tempfile.TemporaryDirectory())
+        cand_mod, cand_lib = build(cand_dir, cand_flags, module_name='rdna2_confirm_candidate')
+        if args.baseline == 'control':
+            ctrl_lib = ROOT / 'linear.so'
+            ctrl_layer = partial(BF16Linear, kernel='control')
+        else:
+            base_dir = stack.enter_context(tempfile.TemporaryDirectory())
+            base_mod, ctrl_lib = build(base_dir, base_flags, module_name='rdna2_confirm_baseline')
+            ctrl_layer = partial(base_mod.BF16Linear, kernel='control')
+        ctrl_isa = isa(ctrl_lib, expected_config=EXPECTED_CONFIG[args.baseline])
         cand_isa = isa(cand_lib, expected_config=EXPECTED_CONFIG[args.variant])
-        validate_isa_resources(ctrl_isa, EXPECTED_CONFIG['control'])
+        validate_isa_resources(ctrl_isa, EXPECTED_CONFIG[args.baseline])
         validate_isa_resources(cand_isa, EXPECTED_CONFIG[args.variant])
 
         torch.manual_seed(SEED)
         batch = torch.randn(BATCH, 1024, device='cuda')
         models = {
             'stock': autoencoder(),
-            'control': autoencoder(partial(BF16Linear, kernel='control')),
+            'control': autoencoder(ctrl_layer),
             'candidate': autoencoder(partial(cand_mod.BF16Linear, kernel='control')),
         }
         init_state = models['stock'].state_dict()
@@ -137,10 +160,10 @@ def main():
 
         ctrl_y, ctrl_g = initial_tensors(models['control'])
         cand_y, cand_g = initial_tensors(models['candidate'])
-        if not torch.equal(ctrl_y, cand_y):
+        if not _bitwise_equal(ctrl_y, cand_y):
             raise RuntimeError('initial prediction mismatch between control and candidate')
         for idx, (g1, g2) in enumerate(zip(ctrl_g, cand_g, strict=True)):
-            if not torch.equal(g1, g2):
+            if not _bitwise_equal(g1, g2):
                 raise RuntimeError(f'initial gradient[{idx}] mismatch between control and candidate')
 
         # Isolated backward timing and peak extra allocations
@@ -187,13 +210,13 @@ def main():
         for (name, pc), (_, pk) in zip(
             models['control'].named_parameters(), models['candidate'].named_parameters(), strict=True
         ):
-            if not torch.equal(pc.detach(), pk.detach()):
+            if not _bitwise_equal(pc, pk):
                 raise RuntimeError(f'final parameter mismatch control vs candidate: {name}')
-            if not torch.equal(pc.grad, pk.grad):
+            if not _bitwise_equal(pc.grad, pk.grad):
                 raise RuntimeError(f'final gradient mismatch control vs candidate: {name}')
             sc, sk = opts['control'].state[pc], opts['candidate'].state[pk]
             for s_key in ('step', 'exp_avg', 'exp_avg_sq'):
-                if not torch.equal(sc[s_key], sk[s_key]):
+                if not _bitwise_equal(sc[s_key], sk[s_key]):
                     raise RuntimeError(f'final AdamW state[{s_key}] mismatch control vs candidate: {name}')
 
         round_telemetry, _, raw_samples_out = summarize_telemetry(round_windows, capture.samples)
@@ -206,6 +229,9 @@ def main():
             'ac_online_start': ac_online_start,
             'ac_online_end': read_ac_online(),
             'provenance': _provenance(),
+            'baseline': args.baseline,
+            'baseline_flags': list(base_flags),
+            'baseline_expected_config': list(EXPECTED_CONFIG[args.baseline]),
             'variant': args.variant,
             'candidate_flags': list(cand_flags),
             'expected_config': list(EXPECTED_CONFIG[args.variant]),

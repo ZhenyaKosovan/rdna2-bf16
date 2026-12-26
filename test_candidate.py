@@ -19,9 +19,26 @@ SHAPES = [
     (128, 192, 64),
     (192, 320, 128),
     (320, 192, 256),
+    (128, 832, 1024),   # 13 primary forward WGs -> fallback boundary
+    (128, 896, 1024),   # 14 primary forward WGs -> exact threshold
+    (128, 960, 1024),   # 15 primary forward WGs -> primary
+    (192, 1024, 1024),  # non-128 M, large matrix
+    (1024, 192, 1024),  # primary fwd/dX, fallback dW
+    (1024, 1024, 64),   # primary fwd, fallback dX/dW
     (1024, 2048, 1024),
     (1024, 1024, 2048),
 ]
+
+
+def _bitwise_equal(a, b):
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    a_c, b_c = a.detach().contiguous(), b.detach().contiguous()
+    if a_c.dtype == torch.bfloat16:
+        return torch.equal(a_c.view(torch.uint16), b_c.view(torch.uint16))
+    if a_c.dtype == torch.float32:
+        return torch.equal(a_c.view(torch.int32), b_c.view(torch.int32))
+    return torch.equal(a_c, b_c)
 
 
 def verify_exact_vs_control(cand_mod):
@@ -55,22 +72,35 @@ def verify_exact_vs_control(cand_mod):
                 cand_y, cand_g = run_one(cand_mod, 'direct')
                 cand_copy_y, cand_copy_g = run_one(cand_mod, 'copy')
             torch.cuda.synchronize()
-            if not torch.equal(cand_y, ref_y):
+            if not _bitwise_equal(cand_y, ref_y):
                 raise AssertionError(f'forward mismatch vs control at {(m, n, k)} bias={use_bias}')
-            if not torch.equal(cand_copy_y, cand_y):
+            if not _bitwise_equal(cand_copy_y, cand_y):
                 raise AssertionError(f'forward copy vs direct mismatch at {(m, n, k)}')
             for idx, (cg, rg, ccg) in enumerate(zip(cand_g, ref_g, cand_copy_g, strict=True)):
-                if not torch.equal(cg, rg):
+                if not _bitwise_equal(cg, rg):
                     raise AssertionError(
                         f'grad[{idx}] mismatch vs control at {(m, n, k)} bias={use_bias} '
                         f'need={(need_x, need_w)}'
                     )
-                if not torch.equal(cg, ccg):
+                if not _bitwise_equal(cg, ccg):
                     raise AssertionError(
                         f'grad[{idx}] direct vs copy mismatch at {(m, n, k)} bias={use_bias} '
                         f'need={(need_x, need_w)}'
                     )
             checked += 1
+    # Verify contiguous but 16-byte-misaligned BF16 bias view (handled cleanly via aligned clone)
+    x_al = torch.randn((128, 128), generator=rng).bfloat16().cuda().requires_grad_(True)
+    w_al = torch.randn((128, 128), generator=rng).bfloat16().cuda().requires_grad_(True)
+    b_buf = torch.randn((129,), generator=rng).bfloat16().cuda()
+    b_mis = b_buf[1:].detach().requires_grad_(True)
+    dy_al = torch.randn((128, 128), generator=rng).bfloat16().cuda()
+    y_ref = control_mod.bf16_linear(x_al, w_al, b_mis, kernel='control')
+    g_ref = torch.autograd.grad(y_ref, (x_al, w_al, b_mis), dy_al)
+    y_cand = cand_mod.bf16_linear(x_al, w_al, b_mis, kernel='control')
+    g_cand = torch.autograd.grad(y_cand, (x_al, w_al, b_mis), dy_al)
+    if not _bitwise_equal(y_cand, y_ref) or not all(_bitwise_equal(a, b) for a, b in zip(g_cand, g_ref, strict=True)):
+        raise AssertionError('misaligned bias view mismatch vs control')
+    checked += 1
     return checked
 
 
@@ -88,13 +118,13 @@ def verify_exact_training_state_vs_control(cand_mod, steps=10, batch=256):
         train_step(cand, opt_cand, x)
     torch.cuda.synchronize()
     for (name, pc), (_, pk) in zip(ctrl.named_parameters(), cand.named_parameters(), strict=True):
-        if not torch.equal(pc.detach(), pk.detach()):
+        if not _bitwise_equal(pc, pk):
             raise AssertionError(f'parameter mismatch after {steps} updates: {name}')
-        if not torch.equal(pc.grad, pk.grad):
+        if not _bitwise_equal(pc.grad, pk.grad):
             raise AssertionError(f'gradient mismatch after {steps} updates: {name}')
         sc, sk = opt_ctrl.state[pc], opt_cand.state[pk]
         for key in ('step', 'exp_avg', 'exp_avg_sq'):
-            if not torch.equal(sc[key], sk[key]):
+            if not _bitwise_equal(sc[key], sk[key]):
                 raise AssertionError(f'AdamW state[{key}] mismatch after {steps} updates: {name}')
     return steps
 
@@ -164,9 +194,9 @@ def main():
         exact_cases = verify_exact_vs_control(cand_mod)
         training_steps = verify_exact_training_state_vs_control(cand_mod)
         suite_tests = run_existing_suites_against(cand_mod)
-    r, rr, rc, u, pf = cfg
+    norm_cfg = profile_report._normalize_config(cfg)
     train_kernels = {
-        role: isa_info['kernels'][f'{role}_r{r}_rr{rr}_rc{rc}_u{u}_pf{int(pf)}']
+        role: isa_info['kernels'][profile_report._config_key(role, norm_cfg)]
         for role in ('forward', 'dx', 'dw')
     }
     print(json.dumps({

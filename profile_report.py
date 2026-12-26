@@ -20,9 +20,37 @@ _META_FIELDS = (
 )
 _OPTIONAL_META_FIELDS = ('wavefront_size', 'max_flat_workgroup_size')
 _SYM_RE = re.compile(
-    r'\.name:\s+(\w*linear_tileILi(\d+)ELb([01])ELb([01])E\d+hip_bfloat16'
-    r'Li(\d+)ELi(\d+)ELi(\d+)ELb([01])EE\w*)'
+    r'\.name:\s+(\w*linear_tile(_occ)?ILi(\d+)ELb([01])ELb([01])E\d+hip_bfloat16'
+    r'Li(\d+)ELi(\d+)ELi(\d+)ELb([01])E(?:Lb([01])ELb([01])E(?:Li(\d+)E)?)?E\w*)'
 )
+
+
+def _normalize_config(expected_config):
+    if len(expected_config) == 5:
+        r, rr, rc, u, pf = expected_config
+        return (int(r), int(rr), int(rc), int(u), bool(pf), False, False, 64, False)
+    if len(expected_config) == 7:
+        r, rr, rc, u, pf, ve, fp32 = expected_config
+        return (int(r), int(rr), int(rc), int(u), bool(pf), bool(ve), bool(fp32), 64, False)
+    if len(expected_config) == 8:
+        r, rr, rc, u, pf, ve, fp32, cols = expected_config
+        return (int(r), int(rr), int(rc), int(u), bool(pf), bool(ve), bool(fp32), int(cols), False)
+    if len(expected_config) == 9:
+        r, rr, rc, u, pf, ve, fp32, cols, occ = expected_config
+        return (int(r), int(rr), int(rc), int(u), bool(pf), bool(ve), bool(fp32), int(cols), bool(occ))
+    raise ValueError(f'expected 5-, 7-, 8-, or 9-tuple config, got {expected_config!r}')
+
+
+def _config_key(role, cfg):
+    r, rr, rc, u, pf, ve, fp32, cols, occ = cfg
+    key = f'{role}_r{r}_rr{rr}_rc{rc}_u{u}_pf{int(pf)}'
+    if ve or fp32 or cols != 64 or occ:
+        key += f'_ve{int(ve)}_fp32{int(fp32)}'
+    if cols != 64:
+        key += f'_c{cols}'
+    if occ:
+        key += '_occ'
+    return key
 
 
 def _first_lds_read_excerpt(disasm, count=24):
@@ -33,14 +61,14 @@ def _first_lds_read_excerpt(disasm, count=24):
     return []
 
 
-def validate_isa_resources(isa_info, expected_config):
-    """Enforce zero-spill, wavefront, workgroup, and LDS resource invariants."""
-    rows, rr, rc, u, pf = expected_config
-    expected_wg = (rows // rr) * (64 // rc)
-    expected_lds = 16 * (rows + 4 + 64 + 4) * 4
+def _validate_single_config(isa_info, cfg):
+    rows, rr, rc, u, pf, ve, fp32, cols, occ = cfg
+    expected_wg = (rows // rr) * (cols // rc)
+    lds_rows = 32 if fp32 else 16
+    expected_lds = lds_rows * (rows + 4 + cols + 4) * 4
     kernels = isa_info['kernels']
     for role in ('forward', 'dx', 'dw'):
-        key = f'{role}_r{rows}_rr{rr}_rc{rc}_u{u}_pf{int(bool(pf))}'
+        key = _config_key(role, cfg)
         if key not in kernels:
             raise ValueError(f'missing expected kernel key: {key}')
         k = kernels[key]
@@ -61,6 +89,21 @@ def validate_isa_resources(isa_info, expected_config):
             raise ValueError(
                 f'{key}: expected LDS={expected_lds} B, got {k["group_segment_fixed_size"]} B'
             )
+        if bool(k.get('bounded_occ', False)) != occ:
+            raise ValueError(f'{key}: expected bounded_occ={occ}, got {k.get("bounded_occ")}')
+
+
+def validate_isa_resources(isa_info, expected_config):
+    """Enforce zero-spill, wavefront, workgroup, and LDS resource invariants.
+
+    For adaptive 128-row / 128-col configs, also validates the unbounded 64x64 fallback roles.
+    """
+    cfg = _normalize_config(expected_config)
+    _validate_single_config(isa_info, cfg)
+    rows, rr, rc, u, pf, ve, fp32, cols, _occ = cfg
+    if rows == 128 or cols == 128:
+        fb_cfg = (64, rr, rc, u, pf, ve, fp32, 64, False)
+        _validate_single_config(isa_info, fb_cfg)
 
 
 def parse_isa(notes, text, *, expected_config=None, code_object_sha256=None):
@@ -75,7 +118,7 @@ def parse_isa(notes, text, *, expected_config=None, code_object_sha256=None):
         match = _SYM_RE.search(block)
         if not match:
             continue
-        symbol, rows, a, b, reg_rows, reg_cols, unroll, pf = match.groups()
+        symbol, occ_tag, rows, a, b, reg_rows, reg_cols, unroll, pf, ve, fp32, cols = match.groups()
         if (a, b) not in _ROLES:
             raise ValueError(f'unsupported transpose flags ({a}, {b}) in symbol {symbol}')
         role = _ROLES[a, b]
@@ -94,28 +137,36 @@ def parse_isa(notes, text, *, expected_config=None, code_object_sha256=None):
         disasm = symbols[symbol]
         ops = Counter(re.findall(r'^\s*([a-z][a-z0-9_]+)\b', disasm, re.M))
         pf_bool = bool(int(pf))
+        ve_bool = bool(int(ve)) if ve is not None else False
+        fp32_bool = bool(int(fp32)) if fp32 is not None else False
+        cols_int = int(cols) if cols is not None else 64
+        occ_bool = occ_tag is not None
+        cfg = (int(rows), int(reg_rows), int(reg_cols), int(unroll), pf_bool, ve_bool, fp32_bool, cols_int, occ_bool)
         data = {
             'role': role,
             'rows': int(rows),
+            'cols': cols_int,
             'reg_rows': int(reg_rows),
             'reg_cols': int(reg_cols),
             'unroll': int(unroll),
             'lds_prefetch': pf_bool,
+            'vec_epilogue': ve_bool,
+            'lds_fp32': fp32_bool,
+            'bounded_occ': occ_bool,
             **meta,
             'disasm_sha256': hashlib.sha256(disasm.encode()).hexdigest(),
             'static_instructions': {k: v for k, v in ops.items() if k.startswith(
                 ('v_fma', 'v_perm', 'v_lshl', 'v_lshr', 'v_and', 'v_bfe',
-                 'ds_read', 'ds_write', 'global_load', 's_barrier', 's_waitcnt', 'scratch_'))},
+                 'ds_read', 'ds_write', 'global_load', 'global_store', 's_barrier', 's_waitcnt', 'scratch_'))},
             'first_lds_read_excerpt': _first_lds_read_excerpt(disasm),
         }
-        key = f'{role}_r{rows}_rr{reg_rows}_rc{reg_cols}_u{unroll}_pf{int(pf_bool)}'
+        key = _config_key(role, cfg)
         if key in kernels:
             raise ValueError(f'duplicate BF16 ISA key: {key}')
         kernels[key] = data
-        roles_by_config[(int(rows), int(reg_rows), int(reg_cols), int(unroll), pf_bool)].add(role)
+        roles_by_config[cfg].add(role)
     if expected_config is not None:
-        r, rr, rc, u, pf_exp = expected_config
-        cfg = (int(r), int(rr), int(rc), int(u), bool(pf_exp))
+        cfg = _normalize_config(expected_config)
         missing = {'forward', 'dx', 'dw'} - roles_by_config.get(cfg, set())
         if missing:
             raise ValueError(

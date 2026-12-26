@@ -36,8 +36,24 @@ CANDIDATES = {
     'unroll8': ('-DBF16_UNROLL=8',),
     'reg8x8': ('-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8'),
     'lds_prefetch': ('-DBF16_LDS_PREFETCH=1',),
+    'reg8x8_epi': ('-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8', '-DBF16_VEC_EPILOGUE=1'),
+    'reg8x8_m128': ('-DBF16_ROWS=128', '-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8'),
+    'reg8x8_lds32': ('-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8', '-DBF16_LDS_FP32=1'),
+    'reg8x8_m128_epi': ('-DBF16_ROWS=128', '-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8', '-DBF16_VEC_EPILOGUE=1'),
+    'reg8x8_m128_epi_occ': (
+        '-DBF16_ROWS=128', '-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8',
+        '-DBF16_VEC_EPILOGUE=1', '-DBF16_MIN_WAVES_PER_EU=6',
+    ),
+    'm128': (
+        '-DBF16_ROWS=128', '-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8',
+        '-DBF16_VEC_EPILOGUE=1', '-DBF16_MIN_WAVES_PER_EU=6',
+    ),
+    'reg8x8_n128_epi': ('-DBF16_ROWS=64', '-DBF16_COLS=128', '-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8', '-DBF16_VEC_EPILOGUE=1'),
+    'reg8x8_lds32_epi': ('-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8', '-DBF16_LDS_FP32=1', '-DBF16_VEC_EPILOGUE=1'),
+    'reg8x8_m128n128': ('-DBF16_ROWS=128', '-DBF16_COLS=128', '-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8'),
+    'reg8x8_m128n128_epi': ('-DBF16_ROWS=128', '-DBF16_COLS=128', '-DBF16_REG_ROWS=8', '-DBF16_REG_COLS=8', '-DBF16_VEC_EPILOGUE=1'),
 }
-# (rows, reg_rows, reg_cols, unroll, lds_prefetch)
+# (rows, reg_rows, reg_cols, unroll, lds_prefetch[, vec_epilogue, lds_fp32[, cols[, bounded_occ]]])
 EXPECTED_CONFIG = {
     'control': (64, 4, 4, 4, False),
     'rows32': (32, 4, 4, 4, False),
@@ -45,6 +61,16 @@ EXPECTED_CONFIG = {
     'unroll8': (64, 4, 4, 8, False),
     'reg8x8': (64, 8, 8, 4, False),
     'lds_prefetch': (64, 4, 4, 4, True),
+    'reg8x8_epi': (64, 8, 8, 4, False, True, False),
+    'reg8x8_m128': (128, 8, 8, 4, False, False, False),
+    'reg8x8_lds32': (64, 8, 8, 4, False, False, True),
+    'reg8x8_m128_epi': (128, 8, 8, 4, False, True, False),
+    'reg8x8_m128_epi_occ': (128, 8, 8, 4, False, True, False, 64, True),
+    'm128': (128, 8, 8, 4, False, True, False, 64, True),
+    'reg8x8_n128_epi': (64, 8, 8, 4, False, True, False, 128),
+    'reg8x8_lds32_epi': (64, 8, 8, 4, False, True, True),
+    'reg8x8_m128n128': (128, 8, 8, 4, False, False, False, 128),
+    'reg8x8_m128n128_epi': (128, 8, 8, 4, False, True, False, 128),
 }
 
 # Frozen predeclared clock-matching rules (v2) for paired rounds.
@@ -571,8 +597,9 @@ def main():
         validate_isa_resources(cand_isa, EXPECTED_CONFIG[args.variant])
         isa_info = {'control': ctrl_isa, 'candidate': cand_isa}
         if args.variant == args.baseline:
-            r, rr, rc, u, pf = EXPECTED_CONFIG[args.baseline]
-            train_keys = [f'{role}_r{r}_rr{rr}_rc{rc}_u{u}_pf{int(pf)}' for role in ('forward', 'dx', 'dw')]
+            import profile_report
+            norm_cfg = profile_report._normalize_config(EXPECTED_CONFIG[args.baseline])
+            train_keys = [profile_report._config_key(role, norm_cfg) for role in ('forward', 'dx', 'dw')]
             isa_info['training_disasm_identical'] = all(
                 ctrl_isa['kernels'][k]['disasm_sha256'] == cand_isa['kernels'][k]['disasm_sha256']
                 for k in train_keys

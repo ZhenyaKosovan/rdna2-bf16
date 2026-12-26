@@ -14,9 +14,11 @@ ulimit -c 0
 if [[ "$OFFLOAD_ARCH" == "gfx1030" ]]; then
     CTRL_LIB="linear.so"
     OPT_LIB="linear_reg8x8.so"
+    M128_LIB="linear_m128.so"
 else
     CTRL_LIB="linear_${OFFLOAD_ARCH}.so"
     OPT_LIB="linear_reg8x8_${OFFLOAD_ARCH}.so"
+    M128_LIB="linear_m128_${OFFLOAD_ARCH}.so"
 fi
 if [[ ! -f "$CTRL_LIB" || linear.hip -nt "$CTRL_LIB" || autoresearch.sh -nt "$CTRL_LIB" ]]; then
     hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared "--offload-arch=$OFFLOAD_ARCH" linear.hip -o "$CTRL_LIB"
@@ -24,6 +26,11 @@ fi
 if [[ ! -f "$OPT_LIB" || linear.hip -nt "$OPT_LIB" || autoresearch.sh -nt "$OPT_LIB" ]]; then
     hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared "--offload-arch=$OFFLOAD_ARCH" \
         -DBF16_REG_ROWS=8 -DBF16_REG_COLS=8 linear.hip -o "$OPT_LIB"
+fi
+if [[ ! -f "$M128_LIB" || linear.hip -nt "$M128_LIB" || autoresearch.sh -nt "$M128_LIB" ]]; then
+    hipcc -O3 -Wall -Wextra -std=c++17 -fPIC -shared "--offload-arch=$OFFLOAD_ARCH" \
+        -DBF16_ROWS=128 -DBF16_REG_ROWS=8 -DBF16_REG_COLS=8 -DBF16_VEC_EPILOGUE=1 -DBF16_MIN_WAVES_PER_EU=6 \
+        linear.hip -o "$M128_LIB"
 fi
 run=(uv run --offline --no-project --python /usr/bin/python python -u)
 case ${1:-} in

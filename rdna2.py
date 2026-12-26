@@ -17,6 +17,7 @@ import rdna2_ops
 BF16_KERNELS = {
     "control": "linear.so",
     "reg8x8": "linear_reg8x8.so",
+    "m128": "linear_m128.so",
 }
 DEFAULT_BF16_KERNEL = "reg8x8"
 _UNSET = object()
@@ -144,6 +145,10 @@ def _train_mm(x, weight, bias=None, *, library_name="linear.so"):
     x, weight = x.contiguous(), weight.contiguous()
     if (x.data_ptr() | weight.data_ptr()) % 16:
         raise ValueError("matrix addresses must be 16-byte aligned")
+    if bias is not None:
+        bias = bias.contiguous()
+        if bias.data_ptr() % 16:
+            bias = bias.clone()
     out = x.new_empty((m, n))
     launch = _load(x.device.index, _TRAIN_SYMBOLS[x.dtype][0], library_name)
     status = launch(x.data_ptr(), weight.data_ptr(), None if bias is None else bias.data_ptr(),

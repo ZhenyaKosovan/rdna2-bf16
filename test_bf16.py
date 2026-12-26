@@ -516,7 +516,7 @@ class BF16TrainingTests(unittest.TestCase):
                 with self.subTest(shape=shape, n_out=n_out, bias=use_bias):
                     stock = torch.nn.Linear(k_in, n_out, bias=use_bias, device="cuda")
                     padded = DispatchLinear(
-                        k_in, n_out, bias=use_bias, policy="auto", kernel="reg8x8",
+                        k_in, n_out, bias=use_bias, policy="auto",
                         tail_mode="pad_all", device="cuda",
                     )
                     padded.load_state_dict(stock.state_dict(), strict=True)

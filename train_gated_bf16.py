@@ -554,7 +554,9 @@ def benchmark_pair(case_name, cfg, base_factory, cand_factory, steps_per_round,
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('variant', nargs='?', default='reg8x8', choices=CANDIDATES)
+    parser.add_argument('variant', nargs='?', default='m128', choices=CANDIDATES)
+    parser.add_argument('--baseline', default='control', choices=CANDIDATES,
+                        help='baseline HIP kernel variant (default: control)')
     parser.add_argument('--cases', nargs='+', choices=list(CASES), default=list(CASES))
     parser.add_argument('--steps-per-round', type=int, default=STEPS,
                         help=f'updates per timed round for performance pass (default: {STEPS})')
@@ -581,13 +583,23 @@ def main(argv=None):
         raise SystemExit(f'expected an RDNA 2 ROCm GPU, got {props.name} ({props.gcnArchName})')
     profile_path = Path('/sys/firmware/acpi/platform_profile')
     ac_online_start = read_ac_online()
+    base_flags = CANDIDATES[args.baseline]
     cand_flags = CANDIDATES[args.variant]
 
-    with tempfile.TemporaryDirectory() as directory:
-        cand_mod, cand_lib = build(directory, cand_flags, module_name='rdna2_gated_candidate')
-        ctrl_isa = isa(ROOT / 'linear.so', expected_config=EXPECTED_CONFIG['control'])
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        cand_dir = stack.enter_context(tempfile.TemporaryDirectory())
+        cand_mod, cand_lib = build(cand_dir, cand_flags, module_name='rdna2_gated_candidate')
+        if args.baseline == 'control':
+            ctrl_lib = ROOT / 'linear.so'
+            ctrl_adapter = control_bf16_linear
+        else:
+            base_dir = stack.enter_context(tempfile.TemporaryDirectory())
+            base_mod, ctrl_lib = build(base_dir, base_flags, module_name='rdna2_gated_baseline')
+            ctrl_adapter = partial(base_mod.bf16_linear, kernel='control')
+        ctrl_isa = isa(ctrl_lib, expected_config=EXPECTED_CONFIG[args.baseline])
         cand_isa = isa(cand_lib, expected_config=EXPECTED_CONFIG[args.variant])
-        validate_isa_resources(ctrl_isa, EXPECTED_CONFIG['control'])
+        validate_isa_resources(ctrl_isa, EXPECTED_CONFIG[args.baseline])
         validate_isa_resources(cand_isa, EXPECTED_CONFIG[args.variant])
 
         cand_adapter = partial(cand_mod.bf16_linear, kernel='control')
@@ -604,7 +616,7 @@ def main(argv=None):
                 )
                 ctrl_f = lambda w=w, h=h: GatedBlock(
                     w, h, lambda i, o, bias=False: DispatchLinear(
-                        i, o, bias=bias, policy='auto', adapter=control_bf16_linear, device='cuda'
+                        i, o, bias=bias, policy='auto', adapter=ctrl_adapter, device='cuda'
                     )
                 )
                 cand_f = lambda w=w, h=h: GatedBlock(
@@ -635,6 +647,8 @@ def main(argv=None):
             'ac_online_start': ac_online_start,
             'ac_online_end': read_ac_online(),
             'provenance': _provenance(),
+            'baseline': args.baseline,
+            'baseline_flags': list(base_flags),
             'variant': args.variant,
             'candidate_flags': list(cand_flags),
             'expected_config': list(EXPECTED_CONFIG[args.variant]),
