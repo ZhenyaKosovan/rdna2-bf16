@@ -262,6 +262,19 @@ class BF16CompileAndOpsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             comp_bf(shifted)
 
+        # Verify m128 opt-in kernel compiles fullgraph=True and demonstrably loads linear_m128.so
+        m128_layer = DispatchLinear(128, 896, bias=True, policy="auto", kernel="m128", device="cuda")
+        compiled_m128 = torch.compile(m128_layer, backend="aot_eager", fullgraph=True)
+        loaded.clear()
+        x_m = torch.randn((128, 128), device="cuda", requires_grad=True)
+        with patch.object(rdna2, "_load", side_effect=spy):
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                y_m = compiled_m128(x_m)
+            y_m.float().square().mean().backward()
+        self.assertEqual(y_m.shape, (128, 896))
+        self.assertIn(("bf16_train_forward", "linear_m128.so"), loaded)
+        self.assertIn(("bf16_backward", "linear_m128.so"), loaded)
+
     def test_isolated_candidate_binding_does_not_clobber_control(self):
         # Loading an isolated candidate copy of rdna2.py must register its own distinct
         # binding_id in canonical rdna2_ops without overwriting root control/reg8x8.

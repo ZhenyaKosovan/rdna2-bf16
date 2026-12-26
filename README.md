@@ -6,7 +6,9 @@ RDNA 2 has no native BF16 dot-product instruction. These kernels store operands 
 
 ## Measured Performance
 
-The promoted default BF16 training kernel is **`reg8x8`** (`64×64` output tile, `8×8` register tile, 64 threads, VGPR 138/137/134, 0 spills, `linear_reg8x8.so`), with the 4×4 **`control`** kernel (`linear.so`) preserved for 1-line rollback and controlled sweeps.
+The default BF16 training kernel is **`reg8x8`** (`64×64` output tile, `8×8` register tile, 64 threads, VGPR 137/137/133, 0 spills, `linear_reg8x8.so`). Two additional kernels are built and selectable without recompilation:
+- **`m128`** (verified opt-in, `linear_m128.so`): adaptive `128×64` output tile (128 threads / 4 waves, 12,800 B LDS, vectorized 128-bit epilogue stores, hoisted bias load, `__launch_bounds__(128, 6)` → VGPR 133/128/126, 0 spills) with automatic `64×64` fallback for small or non-128-multiple grids. Bitwise identical to `reg8x8` and `control`; wins **39/40** paired rounds across autoencoder (**+4.21%** pooled, **7.03×** stock), 6-layer Transformer (**+4.34%** eager, **4.54×** stock / **4.69×** `inductor` on `AC quiet`), held-out SwiGLU `768×768×2304` (**+2.70%**, 8/8 clock-matched wins), and `M=256` (**+10.64%**), while remaining opt-in because its 3-process 45-update confirmation (+3.38%, +4.89%, +4.18%) fell slightly short of our strict ≥5% default-promotion bar.
+- **`control`** (rollback reference, `linear.so`): original `64×64` / `4×4` baseline.
 
 Measurements from different power/profile regimes are reported separately and never pooled:
 
@@ -26,6 +28,8 @@ Synthetic next-token language modeling (`B=8`, `T=128`, `d_model=512`, `d_ff=140
 
 | Regime & Profile | Workload | Stock PyTorch BF16 | 4×4 `control` | 8×8 `reg8x8` (default) | Result |
 |---|---|---:|---:|---:|---|
+| **AC, `quiet`** (3 runs, 45 updates, `m128` vs `reg8x8`, `dirty=False`) | 1024→2048→1024 SiLU autoencoder | 147.62 ms step / 81.11 ms bwd | 21.91 ms (`reg8x8`) | **20.99 ms (`m128`)** | **7.03×** step (**11.27×** bwd) vs stock; **−4.21%** pooled step (−3.38%, −4.89%, −4.18%, 23/24 wins) & **−4.35%** bwd vs `reg8x8` (opt-in) |
+| **AC, `quiet`** (6-layer Transformer LM, `m128` vs `reg8x8`, `dirty=False`) | 22.68M params, 43 linears (`[8, 128, 512]`) | 1,290 tok/s (794.0 ms) | 5,605 tok/s (`reg8x8`) | **5,859 tok/s eager / 6,269 `inductor`** (`m128`) | **4.54×** eager (**−4.34%** vs `reg8x8`, 8/8 wins), **4.69×** `inductor fullgraph=True`, **4.06×** `T=125` pad |
 | **AC, `quiet`** (3 runs, 45 updates, `dirty=False`) | 1024→2048→1024 SiLU autoencoder | 137.37 ms step / 74.82 ms bwd | 23.13 ms step / 7.61 ms bwd | **19.80 ms step / 6.69 ms bwd** | **6.94×** step (**11.19×** bwd) vs stock; **−14.40%** pooled step (−8.91%, −14.57%, −13.75%, **3/3 ≥ 5%**, 23/24 wins) & **−12.16%** bwd vs 4×4 |
 | **AC, `performance`** (3 runs, 45 updates) | 1024→2048→1024 SiLU autoencoder | 35.62 ms step / 31.22 ms bwd | 6.50 ms step / 3.00 ms bwd | **6.07 ms step / 2.62 ms bwd** | **5.87×** step (**11.90×** bwd) vs stock; **−6.61%** pooled step (−7.90%, −6.43%, −3.08%, 18/24 wins) & **−12.51%** bwd (22/24 wins) vs 4×4 |
 | **AC, `performance`** (diag16, 1 run) | 1024→2048→1024 SiLU autoencoder | — | 6.62 ms | **5.96 ms** | **−9.99%** all-round, **−9.24%** clock-matched (7/7 wins) vs 4×4 |
@@ -65,7 +69,7 @@ import torch
 from rdna2 import BF16Linear, DispatchLinear, bf16_linear, dispatch_summary, replace_linear
 
 # Configure kernel and dispatch policy in one place:
-BF16_KERNEL = "reg8x8"   # default ("reg8x8", 8x8) or "control" (4x4 rollback)
+BF16_KERNEL = "reg8x8"   # default ("reg8x8"), faster opt-in ("m128"), or 4x4 rollback ("control")
 BF16_POLICY = "auto"     # "auto" (HIP + stock fallback), "strict" (raise), or "stock"
 
 # Convert any existing PyTorch model in-place (preserves tied weights, hooks & optimizer refs):

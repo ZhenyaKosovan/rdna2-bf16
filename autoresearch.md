@@ -65,6 +65,22 @@ Five bounded kernel variants were screened against the 64×64, 4×4, unroll-4 co
    - **`torch.compile(backend="inductor", fullgraph=True)`** (`transformer-ac-1.json`): **4.15×** vs compiled stock (**22,376** vs 5,387 tok/s, 8/8 wins, 0.307% eval-loss gap).
    - **Irregular sequence length (`T=125`, `M=1000`, `tail_mode="pad"`):** **3.44×, 3.44×, 3.45×** vs stock (54.6–55.4 ms vs 187.6–191.2 ms, 344 padded calls, 8,256 padded rows, 0 fallbacks, 0.095% eval-loss gap).
 
+### Phase 5: Microarchitectural Optimization Sweep & Verified Opt-In `m128` (`results/bf16/phase5/`)
+
+Following ISA-guided review against `--baseline reg8x8` (`64×64`, 8×8, 64 threads, VGPR 137/137/133, 8,704 B LDS), six bounded candidates were screened on AC `quiet` (16 steps/round):
+- `reg8x8_epi` (vectorized 8× `global_store_dwordx4` + 1× hoisted 128-bit bias load + compile-time backward bias elimination, VGPR 137/137/133): +0.97% / +1.13% (+0.76% / +0.93% clock-matched).
+- `reg8x8_m128` (`128×64`, 128 threads, 12,800 B LDS, 64×64 fallback for `<14` WGs or `m%128!=0`, VGPR 128/178/126): +3.03% / +3.28% (+3.00% / +3.15% clock-matched).
+- `reg8x8_lds32` (`64×64` FP32 LDS, 17,408 B LDS, VGPR 240/241/237): −0.02% / +0.74% (rejected: register pressure cut occupancy).
+- `reg8x8_m128n128_epi` (`128×128`, 256 threads, 16,896 B LDS, VGPR 133/127/125): +2.57% / +3.66% / +3.68% vs `reg8x8`, lost head-to-head to `reg8x8_m128_epi` (−0.76% / −2.36%, rejected).
+- `reg8x8_n128_epi` (`64×128`, 128 threads, 12,800 B LDS, VGPR 133/127/126): +2.19% / +2.29% / +2.72% vs `reg8x8`, lost head-to-head to `m128` (−2.71% / −2.90%, rejected).
+- **`m128`** (`reg8x8_m128_epi_occ`: `128×64` + vectorized epilogue + scoped `__launch_bounds__(128, 6)` dropping `dX` from 178 → 128 VGPRs with 0 spills; primary VGPR 133/128/126, unbounded `64×64` fallback VGPR 137/137/133): **+5.26%, +5.40%, +5.34%** (23/24 wins) in 16-step screening.
+
+Clean-tree AC `quiet` confirmation (`results/bf16/phase5/`, `git_dirty=False`, strict integer-view bitwise equality vs `reg8x8` & `control`):
+- **3-process 45-update confirmation** (`confirm-m128-vs-reg8x8-ac-quiet-{1,2,3}.json`, perms `0/3/4`): **+3.38%, +4.89%, +4.18%** vs `reg8x8` (pooled **+4.21%** step, **23/24 wins**, **7.03×** stock = `147.62 → 20.99 ms`; pooled backward **+4.35%**, **11.27×** stock).
+- **Held-out SwiGLU `768×768×2304`** (`gated-heldout-m128-vs-reg8x8-ac-quiet.json`): **+2.70%** all-round & clock-matched (8/8 matched wins, exact final state).
+- **6-layer Llama Transformer LM** (`transformer-m128-vs-reg8x8-ac-quiet-1.json`): eager **+4.34%** vs `reg8x8` (8/8 wins, **4.54×** stock = 5,859 vs 5,605 vs 1,290 tok/s); `inductor fullgraph=True` **4.69×** stock (6,269 vs 1,338 tok/s, 8/8 wins); irregular `T=125` pad **4.06×** stock (0 fallbacks).
+- **Decision:** Because the 3-process 45-update confirmation landed just below our pre-committed ≥5% default-promotion threshold (`+4.89%` max), `reg8x8` remains `DEFAULT_BF16_KERNEL` and **`m128`** (`linear_m128.so`) ships as a verified, bitwise-identical opt-in kernel (`kernel="m128"`).
+
 ---
 
 ## Reproduction & Adapter Contract

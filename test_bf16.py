@@ -235,6 +235,30 @@ class BF16TrainingTests(unittest.TestCase):
         for t_ctrl, t_opt in zip(outs["control"], outs["reg8x8"], strict=True):
             self.assertTrue(torch.equal(t_ctrl, t_opt))
 
+        # Verify opt-in kernel="m128" routes through linear_m128.so, passes both 128x64 primary
+        # and 64x64 fallback ISA resource checks, and matches reg8x8 bit-for-bit.
+        m128_lib = Path(rdna2.__file__).with_name("linear_m128.so")
+        if m128_lib.exists():
+            m128_isa = profile_report.isa(m128_lib, expected_config=(128, 8, 8, 4, False, True, False, 64, True))
+            profile_report.validate_isa_resources(m128_isa, (128, 8, 8, 4, False, True, False, 64, True))
+            loaded_m128 = []
+            with patch.object(rdna2, "_load", side_effect=make_spy(loaded_m128)):
+                x_m = torch.randn((128, 128), device="cuda", dtype=torch.bfloat16, requires_grad=True)
+                w_m = torch.randn((896, 128), device="cuda", dtype=torch.bfloat16, requires_grad=True)
+                b_m = torch.randn((896,), device="cuda", dtype=torch.bfloat16, requires_grad=True)
+                dy_m = torch.randn((128, 896), device="cuda", dtype=torch.bfloat16)
+                y_m = bf16_linear(x_m, w_m, b_m, kernel="m128")
+                g_m = torch.autograd.grad(y_m, (x_m, w_m, b_m), dy_m)
+            self.assertEqual(loaded_m128, [
+                ("bf16_train_forward", "linear_m128.so"),
+                ("bf16_backward", "linear_m128.so"),
+            ])
+            y_r = bf16_linear(x_m, w_m, b_m, kernel="reg8x8")
+            g_r = torch.autograd.grad(y_r, (x_m, w_m, b_m), dy_m)
+            self.assertTrue(torch.equal(y_m.view(torch.uint16), y_r.view(torch.uint16)))
+            for gm, gr in zip(g_m, g_r, strict=True):
+                self.assertTrue(torch.equal(gm.view(torch.uint16), gr.view(torch.uint16)))
+
         # Default BF16Linear() and DispatchLinear() also default to reg8x8
         m_ctrl = BF16Linear(64, 192, device="cuda", kernel="control")
         m_opt = DispatchLinear(64, 192, device="cuda", policy="auto")
